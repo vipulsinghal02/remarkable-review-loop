@@ -1,0 +1,8 @@
+{
+  "_comment": "Automatic upload policy. Regexes are case-insensitive. See policy.md for the policy in words.",
+  "blocked_path_parts": ["private", "confidential"],
+  "blocked_terms": ["\\bCONFIDENTIAL\\b", "\\bDO NOT DISTRIBUTE\\b"],
+  "warn_terms": ["\\binternal only\\b"],
+  "blocked_figure_regex": "secret|private",
+  "count_warn": [{"regex": "(?i)customer[_ ]id\\D{0,3}(\\d{4,})", "max": 20, "label": "distinct customer ids"}]
+}

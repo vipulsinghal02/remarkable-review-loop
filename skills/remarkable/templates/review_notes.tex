@@ -1,0 +1,26 @@
+% Review notes for one round of reMarkable annotations.
+% Copy to <RMK_HOME>/docs/<project>/<base>/v<N+1>/<base>_v<N+1>_REVIEW_NOTES.tex,
+% fill in, compile with tectonic, then check / attest / send like any document.
+% Page size matches the reMarkable screen, so nothing is scaled down on the device.
+\documentclass[11pt]{article}
+\usepackage[paperwidth=157mm,paperheight=210mm,margin=11mm]{geometry}
+\usepackage{graphicx,xcolor,enumitem,parskip}
+\usepackage[hidelinks]{hyperref}
+\pagestyle{plain}
+\newcommand{\kind}[1]{\textcolor{gray}{\small\textsf{#1}}}
+% One annotation:
+%   \note{<device page>}{<crop png>}{<what I read: transcription>}{<kind>}{<response>}
+\newcommand{\note}[5]{%
+  \par\noindent\textbf{Page #1} \quad \kind{#4}\par
+  \fbox{\includegraphics[width=0.94\linewidth,height=0.22\textheight,keepaspectratio]{#2}}\par
+  \textit{Read as:} #3\par
+  #5\par\medskip\hrule\medskip}
+
+\begin{document}
+\section*{Review notes: DOC TITLE, version N to N+1}
+% One paragraph: what changed in the new version overall, in plain words.
+
+% Kinds: fixed in v<N+1> | answered here | no change (with the reason) | question back to you
+% \note{3}{crops/p03_a.png}{``why 25 not 26?''}{answered here}{25 is the number of ...}
+
+\end{document}

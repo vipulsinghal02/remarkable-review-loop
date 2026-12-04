@@ -1,0 +1,16 @@
+{
+  "rmk_home": "~/.local/share/rmk",
+  "python": "/usr/bin/python3",
+  "remote_root": "/Claude",
+  "home_repo": "~/repos/my-project",
+  "latex_cmd": "tectonic",
+  "writing_rules": "~/repos/my-project/CLAUDE.md",
+  "headless": {
+    "model": "opus",
+    "timeout_min": 90,
+    "path_prepend": [],
+    "env": {},
+    "add_dirs": ["~/repos"],
+    "extra_commands": ["tectonic"]
+  }
+}

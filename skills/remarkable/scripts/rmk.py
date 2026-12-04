@@ -1,0 +1,778 @@
+#!/usr/bin/env python3
+"""rmk: a review loop between Claude Code and a reMarkable tablet.
+
+Claude sends PDFs to the tablet; the user reads and annotates them by hand and writes
+READY FOR REVIEW at the top of page 1; Claude pulls the annotated copy, isolates the ink,
+and answers it. Documents the user puts into a subfolder of the remote root on the tablet
+are picked up too, and each new subfolder becomes a project.
+
+Subcommands
+  check  PDF [--tex T] [--allow-token TOK]... [--allow-figure NAME]... [--term-ok QUOTE]
+         Upload gate: configured policy plus optional local checks; renders every page for
+         the visual review.
+  attest PDF --note TEXT        record that every page image from `check` was looked at
+  send   PDF --project P [--tex T] [--name NAME]
+                                upload (needs a passing check and attest for this exact file)
+  status [DOC]                  tracked documents and whether they changed on the tablet
+  pull   DOC                    download with annotations, render pages, isolate the ink
+  crop   DOC --page N --box x0 y0 x1 y1 --out PNG
+  scan                          discover new tablet documents, pull changed ones, list candidates
+  mark   DOC not_ready|reviewed|closed
+  project-done PROJECT [--dir D] [--kb K]   record that a new project's scaffolding exists
+  watch  on [--hours H | --always] | off | status [--quiet] | run
+
+DOC is "<project>/<name>" as printed by `status`.
+Configuration: $RMK_CONFIG (default ~/.config/rmk): config.json, policy.json, policy.md,
+project_setup.md, checks_local.py, reviewer_habits.md. See config.example/ in the repo.
+"""
+import argparse, datetime as dt, glob, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, zipfile
+from pathlib import Path
+
+HOME = Path.home()
+CONFIG_DIR = Path(os.environ.get("RMK_CONFIG", HOME / ".config" / "rmk"))
+CFG = json.loads((CONFIG_DIR / "config.json").read_text()) if (CONFIG_DIR / "config.json").exists() else {}
+X = lambda p: os.path.expanduser(str(p))
+RMK_HOME = Path(X(os.environ.get("RMK_HOME", CFG.get("rmk_home", HOME / ".local" / "share" / "rmk"))))
+RMAPI = X(os.environ.get("RMAPI", CFG.get("rmapi", str(RMK_HOME / "bin" / "rmapi"))))
+REMOTE_ROOT = "/" + CFG.get("remote_root", "/Claude").strip("/")
+PY = X(CFG.get("python", sys.executable))
+HOME_REPO = X(CFG.get("home_repo", str(HOME)))
+POLICY = json.loads((CONFIG_DIR / "policy.json").read_text()) if (CONFIG_DIR / "policy.json").exists() else {}
+SKILL_DIR = Path(__file__).resolve().parent.parent
+REGISTRY = RMK_HOME / "registry.json"
+PROJECTS = RMK_HOME / "projects.json"
+CHECKS = RMK_HOME / "checks"
+EPOCH = "1970-01-01T00:00:00+00:00"
+
+
+# ───────────────────────────── helpers ─────────────────────────────
+def now():
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def sha256(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def run(cmd, cwd=None, check=True):
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        sys.exit(f"command failed: {' '.join(map(str, cmd))}\n{r.stdout}\n{r.stderr}")
+    return r
+
+
+def _load(p, default):
+    return json.loads(p.read_text()) if p.exists() else default
+
+
+def _save(p, obj):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, indent=2))
+    tmp.replace(p)
+
+
+def load_registry():
+    return _load(REGISTRY, {})
+
+
+def save_registry(reg):
+    _save(REGISTRY, reg)
+
+
+def split_version(stem):
+    m = re.match(r"^(.*?)(?:[_-]v(\d+))$", stem)
+    return (m.group(1), int(m.group(2))) if m else (stem, 1)
+
+
+def rmapi(*args, cwd=None, check=True):
+    if not Path(RMAPI).exists():
+        sys.exit(f"rmapi not found at {RMAPI}; see the README, 'Setup'.")
+    return run([RMAPI, *args], cwd=cwd, check=check)
+
+
+def _plugin():
+    p = CONFIG_DIR / "checks_local.py"
+    if not p.exists():
+        return None
+    spec = importlib.util.spec_from_file_location("rmk_checks_local", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# ───────────────────────────── upload gate ─────────────────────────────
+def tex_closure(tex):
+    """The .tex file plus everything it \\input/\\include/\\subfile-s."""
+    out, todo = [], [Path(tex).resolve()]
+    while todo:
+        p = todo.pop()
+        if p in out or not p.exists():
+            continue
+        out.append(p)
+        for m in re.finditer(r"\\(?:input|include|subfile)\{([^}]+)\}", p.read_text(errors="ignore")):
+            q = p.parent / m.group(1)
+            todo.append(q if q.suffix == ".tex" else q.with_suffix(".tex"))
+    return out
+
+
+def cmd_check(a):
+    pdf = Path(a.pdf).resolve()
+    sha = sha256(pdf)
+    blocking, warnings = [], []
+    allow_tok, allow_fig = set(a.allow_token or []), set(a.allow_figure or [])
+    plugin = _plugin()
+
+    low = (str(pdf) + " " + (str(Path(a.tex).resolve()) if a.tex else "")).lower()
+    for part in POLICY.get("blocked_path_parts", []):
+        if part.lower() in low:
+            blocking.append(f"blocked path part '{part}' (no override)")
+
+    texts = {"pdf": run(["pdftotext", "-layout", str(pdf), "-"]).stdout,
+             "pdf_raw": run(["pdftotext", "-raw", str(pdf), "-"]).stdout,
+             "pdfinfo": run(["pdfinfo", str(pdf)]).stdout}
+    tex_files = tex_closure(a.tex) if a.tex else []
+    for p in tex_files:
+        texts[str(p)] = p.read_text(errors="ignore").replace(r"\_", "_")
+
+    def apply(findings):
+        for f in findings or []:
+            if f["level"] == "warn":
+                warnings.append(f["msg"])
+            elif f["level"] == "block_token":
+                if f.get("token") not in allow_tok:
+                    blocking.append(f["msg"] + " (override with --allow-token only if it is plainly harmless)")
+            else:
+                blocking.append(f["msg"] + " (no override)")
+
+    for src, t in texts.items():
+        for term in POLICY.get("blocked_terms", []):
+            if re.search(term, t, re.I) and not a.term_ok:
+                blocking.append(f"blocked term /{term}/ in {src} "
+                                f"(override only with --term-ok \"<the user's quoted approval>\")")
+        for term in POLICY.get("warn_terms", []):
+            if re.search(term, t, re.I):
+                warnings.append(f"/{term}/ appears in {src}: look at that page")
+        for cw in POLICY.get("count_warn", []):
+            n = len(set(re.findall(cw["regex"], t)))
+            if n > cw["max"]:
+                warnings.append(f"{n} {cw['label']} in {src} (policy: at most {cw['max']})")
+        if plugin and hasattr(plugin, "check_text"):
+            apply(plugin.check_text(t, src))
+
+    fig_re = POLICY.get("blocked_figure_regex")
+    for p in tex_files:
+        s = p.read_text(errors="ignore")
+        if plugin and hasattr(plugin, "check_tex"):
+            apply(plugin.check_tex(str(p), s))
+        if fig_re:
+            for m in re.finditer(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", s):
+                if re.search(fig_re, m.group(1), re.I) and m.group(1) not in allow_fig:
+                    blocking.append(f"figure name matches the blocked-figure pattern: {m.group(1)} "
+                                    f"(override with --allow-figure only after looking at it)")
+
+    det = run(["pdfdetach", "-list", str(pdf)], check=False).stdout
+    if re.search(r"^\d+ embedded files", det) and not det.startswith("0 embedded"):
+        blocking.append(f"PDF has embedded files: {det.strip()} (no override)")
+
+    outdir = CHECKS / sha[:16]
+    if outdir.exists():
+        shutil.rmtree(outdir)
+    outdir.mkdir(parents=True)
+    run(["pdftoppm", "-r", "45", "-png", str(pdf), str(outdir / "p")])
+    raster_pages = sorted({int(l.split()[0]) for l in
+                           run(["pdfimages", "-list", str(pdf)]).stdout.splitlines()[2:] if l.strip()})
+    for pg in raster_pages:
+        run(["pdftoppm", "-r", "110", "-png", "-f", str(pg), "-l", str(pg), str(pdf), str(outdir / "raster")])
+    if not a.tex:
+        warnings.append("no --tex given: source-level checks skipped")
+
+    rep = {"pdf": str(pdf), "sha256": sha, "tex": a.tex and str(Path(a.tex).resolve()),
+           "checked_at": now(), "blocking": blocking, "warnings": warnings,
+           "raster_pages": raster_pages, "page_images": sorted(map(str, outdir.glob("*.png"))),
+           "term_ok": a.term_ok, "allow_token": sorted(allow_tok), "allow_figure": sorted(allow_fig),
+           "passed": not blocking, "visual_review": None}
+    _save(CHECKS / f"{sha}.json", rep)
+    print(f"sha256 {sha}")
+    for b in blocking:
+        print("BLOCK  ", b)
+    for w in warnings:
+        print("WARN   ", w)
+    print(f"pages with raster images (look closely): {raster_pages or 'none'}")
+    print(f"page images for the visual review: {outdir}/ ({len(rep['page_images'])} files)")
+    print("RESULT ", "PASS (now look at every page image, then attest)" if not blocking else "BLOCKED")
+    sys.exit(0 if not blocking else 1)
+
+
+def check_report(pdf):
+    sha = sha256(pdf)
+    f = CHECKS / f"{sha}.json"
+    return _load(f, None), f, sha
+
+
+def cmd_attest(a):
+    rep, f, _ = check_report(a.pdf)
+    if not rep or not rep["passed"]:
+        sys.exit("no passing check for this exact file; run `check` first")
+    rep["visual_review"] = {"at": now(), "note": a.note}
+    _save(f, rep)
+    print("visual review recorded")
+
+
+# ───────────────────────────── send, status ─────────────────────────────
+def mark_project(name, **kw):
+    pr = _load(PROJECTS, {})
+    pr.setdefault(name, {}).update(kw)
+    _save(PROJECTS, pr)
+
+
+def cmd_send(a):
+    pdf = Path(a.pdf).resolve()
+    rep, _, sha = check_report(pdf)
+    if not rep or not rep["passed"]:
+        sys.exit("REFUSED: no passing `check` for this exact file (sha256 changed or never checked)")
+    if not rep.get("visual_review"):
+        sys.exit("REFUSED: no `attest` recorded; look at every page image first")
+    stem = a.name or pdf.stem
+    base, ver = split_version(stem)
+    key = f"{a.project}/{base}"
+    remote_dir = f"{REMOTE_ROOT}/{a.project}"
+    rmapi("mkdir", REMOTE_ROOT, check=False)
+    rmapi("mkdir", remote_dir, check=False)
+    vdir = RMK_HOME / "docs" / a.project / base / f"v{ver}"
+    vdir.mkdir(parents=True, exist_ok=True)
+    local = vdir / f"{stem}.pdf"
+    if local.resolve() != pdf:
+        shutil.copy2(pdf, local)
+    rmapi("put", str(local), remote_dir)
+    reg = load_registry()
+    d = reg.setdefault(key, {"project": a.project, "base": base, "remote_dir": remote_dir,
+                             "origin": "claude", "versions": []})
+    d["versions"].append({"v": ver, "remote_path": f"{remote_dir}/{stem}", "local_pdf": str(local),
+                          "source_pdf": str(pdf), "source_tex": rep.get("tex") or a.tex,
+                          "sha256": sha, "uploaded_at": now(), "pulls": []})
+    save_registry(reg)
+    pr = _load(PROJECTS, {})
+    if a.project not in pr:  # projects started from this side need no scaffolding from the watcher
+        mark_project(a.project, set_up=True, set_up_at=now(), origin="claude")
+    print(f"uploaded {stem} -> {remote_dir}  (registered as {key}, v{ver})")
+
+
+def remote_modified(remote_path):
+    r = rmapi("stat", remote_path, check=False)
+    if r.returncode != 0:
+        raise PullError(f"stat failed for {remote_path}: {(r.stdout + r.stderr).strip()[:300]}")
+    return dt.datetime.fromisoformat(json.loads(r.stdout)["ModifiedClient"].replace("Z", "+00:00"))
+
+
+def cmd_status(a):
+    reg = load_registry()
+    for key, d in reg.items():
+        if a.doc and key != a.doc:
+            continue
+        v = d["versions"][-1]
+        last_pull = v["pulls"][-1]["at"] if v["pulls"] else None
+        try:
+            mod = remote_modified(v["remote_path"])
+        except PullError as e:
+            print(f"{key}  v{v['v']}  {e}")
+            continue
+        ref = dt.datetime.fromisoformat(last_pull or v["uploaded_at"])
+        changed = ("CHANGED since " + ("last pull" if last_pull else "upload")) if mod > ref else "unchanged"
+        state = (v["pulls"][-1].get("state") if v["pulls"] else None) or "-"
+        print(f"{key}  v{v['v']}  [{d.get('origin', 'claude')}]  remote modified {mod.astimezone():%Y-%m-%d %H:%M}  "
+              f"last pull {last_pull or 'never'}  state {state}  -> {changed}{'  (closed)' if d.get('closed') else ''}")
+
+
+# ───────────────────────────── pull + ink isolation ─────────────────────────────
+class PullError(Exception):
+    pass
+
+
+def _render(pdf, outprefix, dpi):
+    run(["pdftoppm", "-r", str(dpi), "-png", str(pdf), str(outprefix)])
+    return sorted(glob.glob(f"{outprefix}-*.png"), key=lambda s: int(re.findall(r"-(\d+)\.png$", s)[0]))
+
+
+def _ink_img(o, an, tol=45):
+    """Pixels of `an` (PIL RGB) that are not explained by `o` (PIL RGB) within a 5 px neighbourhood."""
+    import numpy as np
+    from PIL import ImageFilter
+    if an.size != o.size:
+        an = an.resize(o.size)
+    lo = np.asarray(o.filter(ImageFilter.MinFilter(5)), dtype=int)
+    hi = np.asarray(o.filter(ImageFilter.MaxFilter(5)), dtype=int)
+    A = np.asarray(an, dtype=int)
+    mask = ((A < lo - tol) | (A > hi + tol)).any(axis=2)
+    return mask, A, np.asarray(o, dtype=int)
+
+
+def _boxes(mask, pad=12):
+    from scipy import ndimage
+    lab, _ = ndimage.label(ndimage.binary_dilation(mask, iterations=15))
+    out = []
+    for sl in ndimage.find_objects(lab):
+        y0, y1, x0, x1 = sl[0].start, sl[0].stop, sl[1].start, sl[1].stop
+        if mask[y0:y1, x0:x1].sum() >= 25:
+            out.append([max(0, x0 - pad), max(0, y0 - pad), x1 + pad, y1 + pad])
+    return out
+
+
+def _content_kept(orig_png, ann_png):
+    """Fraction of the original page's printed content still present on the device page.
+    Ink only adds to a page, so the matching original keeps ~1; a blank inserted page ~0."""
+    import numpy as np
+    from PIL import Image
+    o = Image.open(orig_png).convert("RGB")
+    an = Image.open(ann_png).convert("RGB")
+    if an.size != o.size:
+        an = an.resize(o.size)
+    O = np.asarray(o, dtype=int)
+    bg = np.median(O.reshape(-1, 3), axis=0)
+    content = (np.abs(O - bg) > 40).any(axis=2)
+    if content.sum() == 0:
+        return 1.0
+    A = np.asarray(an, dtype=int)
+    best = None
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            d = np.abs(np.roll(A, (dy, dx), axis=(0, 1)) - O).max(axis=2)
+            best = d if best is None else np.minimum(best, d)
+    return float((best[content] <= 45).mean())
+
+
+def cmd_pull(a):
+    reg = load_registry()
+    if a.doc not in reg:
+        sys.exit(f"unknown doc {a.doc}; see `status`")
+    try:
+        do_pull(reg, a.doc, verbose=True)
+    except PullError as e:
+        sys.exit(str(e))
+
+
+def do_pull(reg, key, verbose=False):
+    from PIL import Image
+    v = reg[key]["versions"][-1]
+    vdir = Path(v["local_pdf"]).parent if v.get("local_pdf") else Path(v["local_dir"])
+    pdir = vdir / f"pull_{dt.datetime.now():%Y%m%d_%H%M%S}"
+    (pdir / "dl").mkdir(parents=True)
+    r = rmapi("geta", v["remote_path"], cwd=pdir / "dl", check=False)
+    if r.returncode != 0:
+        msg = r.stdout + r.stderr
+        shutil.rmtree(pdir)
+        if "no pages" in msg or "PageCount is 0" in msg:
+            raise PullError(f"{key}: not opened on the tablet yet (the cloud copy has no page list until "
+                            f"the device opens and syncs it)")
+        raise PullError(f"geta failed for {key}:\n{msg}")
+    # geta also leaves the raw bundle <name>.zip (.content, .metadata, .pdf, .rm ink files) in dl/
+    pdfs = sorted((pdir / "dl").glob("*.pdf"), key=os.path.getmtime)
+    if not pdfs:
+        raise PullError(f"geta produced no PDF in {pdir/'dl'}")
+    ann_pdf = pdir / "annotated.pdf"
+    shutil.move(str(pdfs[-1]), ann_pdf)
+
+    dpi = 100
+    orig = _render(v["local_pdf"], pdir / "orig", dpi) if v.get("local_pdf") else []
+    ann = _render(ann_pdf, pdir / "ann", dpi)
+    # device page i maps to the next original page if it keeps that page's content,
+    # otherwise it is a page the user inserted (scratch work); notebooks have no original
+    j, pages = 0, []
+    for i, ap in enumerate(ann):
+        best = None
+        for jj in range(j, min(j + 3, len(orig))):
+            k = _content_kept(orig[jj], ap)
+            if best is None or k > best[1]:
+                best = (jj, k)
+        if best and best[1] >= 0.6:
+            j = best[0]
+            mask, A, O = _ink_img(Image.open(orig[j]).convert("RGB"), Image.open(ap).convert("RGB"))
+            ctx = (O * 0.18 + 255 * 0.82).astype("uint8")
+            ctx[mask] = A[mask].astype("uint8")
+            ink_png = pdir / f"ink_p{i+1:02d}.png"
+            Image.fromarray(ctx).save(ink_png)
+            pages.append({"ann_page": i + 1, "orig_page": j + 1, "inserted": False,
+                          "ink_px": int(mask.sum()), "boxes": _boxes(mask),
+                          "annotated_png": ap, "ink_png": str(ink_png)})
+            j += 1
+        else:
+            pages.append({"ann_page": i + 1, "orig_page": None, "inserted": True,
+                          "annotated_png": ap, "ink_png": ap, "boxes": [], "ink_px": None})
+
+    # READY pre-check without Claude: has the top 30% of device page 1 changed since the last pull
+    # (or, on the first pull, since the original page 1 / a blank page)?
+    p1 = Image.open(ann[0]).convert("RGB")
+    top = (0, 0, p1.width, int(p1.height * 0.3))
+    p1.crop(top).save(pdir / "ready_check.png")
+    prev = Path(v["pulls"][-1]["dir"]) / "ann-1.png" if v["pulls"] else None
+    if prev and prev.exists():
+        ref = Image.open(prev).convert("RGB")
+    elif orig:
+        ref = Image.open(orig[0]).convert("RGB")
+    else:
+        ref = Image.new("RGB", p1.size, "white")
+    m, _, _ = _ink_img(ref.resize(p1.size).crop(top), p1.crop(top))
+    ready_ink = bool(m.sum() > 60)
+
+    inked = [p for p in pages if p["inserted"] or (p["ink_px"] or 0) > 40]
+    summary = {"at": now(), "dir": str(pdir), "annotated_pdf": str(ann_pdf),
+               "ready_check_png": str(pdir / "ready_check.png"), "ready_ink": ready_ink,
+               "n_orig_pages": len(orig), "n_ann_pages": len(ann), "pages": pages,
+               "pages_with_ink": [p["ann_page"] for p in inked]}
+    _save(pdir / "pull.json", summary)
+    v["pulls"].append({"at": summary["at"], "dir": str(pdir), "ready_ink": ready_ink,
+                       "state": None, "attempts": 0})
+    save_registry(reg)
+    if not verbose:
+        return summary
+    print(f"pulled into {pdir}")
+    print(f"READY check image: {pdir/'ready_check.png'}")
+    print(f"pages: original {len(orig)}, on device {len(ann)}; "
+          f"inserted pages: {[p['ann_page'] for p in pages if p['inserted']] or 'none'}")
+    print(f"top of page 1 changed (possible READY FOR REVIEW): {'yes' if ready_ink else 'no'}")
+    for p in inked:
+        what = "inserted page" if p["inserted"] else f"orig p{p['orig_page']}, {len(p['boxes'])} ink regions"
+        print(f"  device p{p['ann_page']:>2}: {what} -> {p['ink_png']}")
+    return summary
+
+
+def cmd_crop(a):
+    from PIL import Image
+    v = load_registry()[a.doc]["versions"][-1]
+    pull = _load(Path(v["pulls"][-1]["dir"]) / "pull.json", None)
+    pg = next(p for p in pull["pages"] if p["ann_page"] == a.page)
+    Image.open(pg["annotated_png"]).crop(tuple(a.box)).save(a.out)
+    print(a.out)
+
+
+# ───────────────────────────── discovery of tablet documents ─────────────────────────────
+def _slug(s):
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", s).strip("_") or "doc"
+
+
+def discover(log=print):
+    """Register documents the user put into a subfolder of the remote root on the tablet."""
+    r = rmapi("find", REMOTE_ROOT, check=False)
+    if r.returncode != 0:
+        raise PullError(f"find {REMOTE_ROOT} failed: {(r.stdout + r.stderr).strip()[:300]}")
+    reg = load_registry()
+    known = {ver["remote_path"] for d in reg.values() for ver in d["versions"]}
+    root = REMOTE_ROOT.strip("/")
+    new = []
+    for line in r.stdout.splitlines():
+        m = re.match(r"^\[f\]\s+(.*)$", line.strip())
+        if not m:
+            continue
+        path = "/" + m.group(1).strip().lstrip("/")
+        if path in known:
+            continue
+        rel = path[len(root) + 2:].split("/")
+        if len(rel) < 2:
+            continue  # documents directly in the root are ignored: a project needs a subfolder
+        project, name = rel[0], rel[-1]
+        key = f"{project}/{_slug(name)}"
+        while key in reg:
+            key += "_"
+        vdir = RMK_HOME / "docs" / project / key.split("/", 1)[1] / "v1"
+        bdir = vdir / "bundle"
+        bdir.mkdir(parents=True, exist_ok=True)
+        g = rmapi("get", path, cwd=bdir, check=False)
+        zips = list(bdir.glob("*.zip")) + list(bdir.glob("*.rmdoc"))
+        local_pdf, ftype = None, "unknown"
+        if g.returncode == 0 and zips:
+            with zipfile.ZipFile(zips[0]) as z:
+                content = next((n for n in z.namelist() if n.endswith(".content")), None)
+                if content:
+                    ftype = json.loads(z.read(content)).get("fileType", "unknown")
+                pdfn = next((n for n in z.namelist() if n.endswith(".pdf") and "/" not in n), None)
+                if pdfn and ftype == "pdf":
+                    local_pdf = vdir / f"{_slug(name)}.pdf"
+                    local_pdf.write_bytes(z.read(pdfn))
+        reg[key] = {"project": project, "base": key.split("/", 1)[1], "remote_dir": f"{REMOTE_ROOT}/{project}",
+                    "origin": "tablet", "file_type": ftype,
+                    "versions": [{"v": 1, "remote_path": path, "local_pdf": local_pdf and str(local_pdf),
+                                  "local_dir": str(vdir), "source_pdf": None, "source_tex": None,
+                                  "sha256": None, "uploaded_at": EPOCH, "registered_at": now(), "pulls": []}]}
+        save_registry(reg)
+        known.add(path)
+        new.append(key)
+        log(f"discovered {path} ({ftype}) -> {key}")
+    return new
+
+
+# ───────────────────────────── scan, mark, projects ─────────────────────────────
+MAX_ATTEMPTS = 2  # headless review attempts per pull before waiting for the user
+
+
+def scan(log=print):
+    """Discover new tablet documents, pull every tracked document changed since its last pull or
+    upload, and return those whose newest pull changed the top of page 1 and is not yet handled."""
+    errors = []
+    try:
+        discover(log)
+    except PullError as e:
+        errors.append(str(e))
+    reg = load_registry()
+    projects = _load(PROJECTS, {})
+    cands = []
+    for key in list(reg):
+        d = reg[key]
+        if d.get("closed"):
+            continue
+        v = d["versions"][-1]
+        last = v["pulls"][-1] if v["pulls"] else None
+        try:
+            mod = remote_modified(v["remote_path"])
+            if mod > dt.datetime.fromisoformat(last["at"] if last else v["uploaded_at"]):
+                log(f"{key} v{v['v']}: changed on the tablet, pulling")
+                do_pull(reg, key)
+                reg = load_registry()
+                v = reg[key]["versions"][-1]
+                last = v["pulls"][-1]
+        except PullError as e:
+            (log if "not opened" in str(e) else errors.append)(str(e))
+            continue
+        if last and last.get("ready_ink") and last.get("state") is None \
+                and last.get("attempts", 0) < MAX_ATTEMPTS:
+            cands.append({"doc": key, "project": d["project"], "origin": d.get("origin", "claude"),
+                          "file_type": d.get("file_type", "pdf"), "version": v["v"],
+                          "pull_dir": last["dir"], "source_tex": v.get("source_tex"),
+                          "new_project": not projects.get(d["project"], {}).get("set_up", False)})
+    return cands, errors
+
+
+def cmd_scan(a):
+    cands, errors = scan()
+    for e in errors:
+        print("ERROR", e)
+    print(json.dumps(cands, indent=2) if cands else "no document is waiting for review")
+
+
+def cmd_mark(a):
+    reg = load_registry()
+    d = reg[a.doc]
+    if a.state == "closed":
+        d["closed"] = True
+    else:
+        pulls = d["versions"][-1]["pulls"]
+        if not pulls:
+            sys.exit("no pull to mark")
+        pulls[-1]["state"] = a.state
+        pulls[-1]["state_at"] = now()
+    save_registry(reg)
+    print(f"{a.doc}: {a.state}")
+
+
+def cmd_project_done(a):
+    mark_project(a.project, set_up=True, set_up_at=now(), origin="tablet", dir=a.dir, kb=a.kb)
+    print(f"project {a.project} recorded as set up")
+
+
+# ───────────────────────────── watcher (cron) ─────────────────────────────
+WATCH = RMK_HOME / "watch.json"
+HEARTBEAT = RMK_HOME / "watch_heartbeat.json"
+WATCH_LOG = RMK_HOME / "watch.log"
+REVIEW_LOG = RMK_HOME / "watch_reviews.md"
+CRON_TAG = "# remarkable watcher (remarkable-review-loop)"
+HL = CFG.get("headless", {})
+
+
+def _cron_line():
+    env = f"RMK_CONFIG={CONFIG_DIR} " if os.environ.get("RMK_CONFIG") else ""
+    return f"*/30 * * * * {env}{PY} {Path(__file__).resolve()} watch run >> {WATCH_LOG} 2>&1"
+
+
+def _crontab():
+    r = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else ""
+
+
+def _set_cron(install):
+    lines = [l for l in _crontab().splitlines() if "remarkable watcher" not in l and "rmk.py watch run" not in l]
+    if install:
+        lines += [CRON_TAG, _cron_line()]
+    subprocess.run(["crontab", "-"], input="\n".join(lines) + "\n", text=True, check=True)
+
+
+def cmd_watch(a):
+    if a.action == "on":
+        if a.always:
+            cfg = {"mode": "always", "set_at": now()}
+        else:
+            until = dt.datetime.now().astimezone() + dt.timedelta(hours=a.hours)
+            cfg = {"mode": "until", "until": until.isoformat(timespec="seconds"), "set_at": now()}
+        _save(WATCH, cfg)
+        _set_cron(True)
+        print(f"watcher on: {cfg['mode']}" + (f" until {cfg['until']}" if cfg["mode"] == "until" else "")
+              + "; checks every 30 min")
+    elif a.action == "off":
+        _save(WATCH, {"mode": "off", "set_at": now()})
+        _set_cron(False)
+        print("watcher off; cron line removed")
+    elif a.action == "status":
+        problems = watch_status(lambda s: None if a.quiet else print(s))
+        if a.quiet and problems:
+            print("reMarkable watcher problem(s) detected at session start; see the remarkable-watch "
+                  "skill's health table and tell the user:")
+            for p in problems:
+                print("PROBLEM " + p)
+    elif a.action == "run":
+        watch_run()
+
+
+def watch_status(out):
+    cfg = _load(WATCH, {"mode": "off"})
+    cron_ok = "rmk.py watch run" in _crontab()
+    hb = _load(HEARTBEAT, None)
+    out("mode: " + cfg["mode"] + (f" until {cfg['until']}" if cfg["mode"] == "until" else ""))
+    out(f"cron line installed: {'yes' if cron_ok else 'NO'}")
+    problems = []
+    if cfg["mode"] != "off":
+        if not cron_ok:
+            problems.append("mode is on but the cron line is missing: run `watch on` again to reinstall")
+        if hb:
+            age = (dt.datetime.now().astimezone() - dt.datetime.fromisoformat(hb["at"])).total_seconds() / 60
+            out(f"last run: {hb['at']} ({age:.0f} min ago), outcome: {hb['outcome']}")
+            if age > 65:
+                problems.append(f"no run for {age:.0f} min (expected every 30): cron not running or the "
+                                f"machine was off; check {WATCH_LOG}")
+            if hb.get("errors"):
+                problems.append("last run had errors: " + " | ".join(hb["errors"])[:500])
+                if any(w in " ".join(hb["errors"]).lower() for w in ("auth", "token", "401", "unauthor")):
+                    problems.append("the reMarkable token looks expired: the user must re-pair (run rmapi "
+                                    "and enter a new one-time code)")
+            if re.search(r"exit (?!0\b)-?\d+", hb.get("outcome", "")):
+                problems.append(f"the last headless review failed ({hb['outcome']}); see "
+                                f"{RMK_HOME / 'watch_claude_last.txt'}")
+        else:
+            out("last run: never")
+    for p in problems:
+        out("PROBLEM " + p)
+    if not problems:
+        out("healthy" if cfg["mode"] != "off" else "watcher is off")
+    return problems
+
+
+def _heartbeat(outcome, errors=(), extra=None):
+    _save(HEARTBEAT, {"at": now(), "outcome": outcome, "errors": list(errors), **(extra or {})})
+
+
+def watch_run():
+    import fcntl
+    cfg = _load(WATCH, {"mode": "off"})
+    print(f"--- {now()} watch run (mode {cfg['mode']})")
+    if cfg["mode"] == "off":
+        _set_cron(False)
+        return _heartbeat("off")
+    if cfg["mode"] == "until" and dt.datetime.now().astimezone() > dt.datetime.fromisoformat(cfg["until"]):
+        _save(WATCH, {"mode": "off", "set_at": now(), "expired": cfg["until"]})
+        _set_cron(False)
+        print("watch window ended; watcher switched off")
+        return _heartbeat("window ended, switched off")
+    RMK_HOME.mkdir(parents=True, exist_ok=True)
+    lock = open(RMK_HOME / "watch.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("previous run still going; skipping")
+        return _heartbeat("skipped: previous run still going")
+    try:
+        cands, errors = scan()
+    except Exception as e:  # never let the cron job die silently
+        return _heartbeat("scan crashed", [repr(e)])
+    for e in errors:
+        print("ERROR", e)
+    if not cands:
+        return _heartbeat("nothing ready", errors)
+    reg = load_registry()
+    for c in cands:  # count the attempt before launching, so a crashing review cannot loop forever
+        reg[c["doc"]]["versions"][-1]["pulls"][-1]["attempts"] += 1
+    save_registry(reg)
+    print(f"launching a headless review for {[c['doc'] for c in cands]}")
+    rc, tail = run_headless_review(cands)
+    _heartbeat(f"review launched for {len(cands)} document(s), exit {rc}", errors,
+               {"reviewed": [c["doc"] for c in cands], "claude_tail": tail})
+
+
+def run_headless_review(cands):
+    rmk = Path(__file__).resolve()
+    setup = CONFIG_DIR / "project_setup.md"
+    prompt = f"""This is an unattended review round started by the reMarkable watcher (cron) at {now()}.
+Nobody is watching this session. Load the `remarkable` skill with the Skill tool and follow its review round,
+steps R2 to R7, for these documents, which are already pulled (do not pull again):
+
+{json.dumps(cands, indent=2)}
+
+Rules for an unattended round:
+1. Read each pull's ready_check.png first. If page 1 does not say READY FOR REVIEW, run
+   `rmk mark <doc> not_ready` and do nothing else for that document.
+2. For a document with "new_project": true, first set the project up by following {setup}
+   (if that file is missing, skip this step), then run `rmk project-done <project> --dir <folder> --kb <kb dir>`.
+3. For a document with origin "tablet" there is no source .tex: answer in the review notes PDF, and put any
+   new document you write in the project's folder. Upload into the same tablet folder with `--project <project>`.
+4. Do not ask the user anything; put questions back to the user in the review notes PDF.
+5. Never override a BLOCK from `check` except with --allow-token for a token that is plainly a file name.
+   If something cannot pass, upload only the review notes saying so.
+6. After sending, run `rmk mark <doc> reviewed`.
+7. Edit only new files (never overwrite an existing version), files under {RMK_HOME}, the reviewer-habits
+   file, and the files the project-setup instructions name. No git.
+8. Instead of a chat reply (R7), append the R7 summary under a dated heading to {REVIEW_LOG}.
+"""
+    env = dict(os.environ)
+    env["PATH"] = ":".join([X(p) for p in HL.get("path_prepend", [])] + [str(HOME / ".local/bin"), "/usr/local/bin", "/usr/bin", "/bin"])
+    env.update(HL.get("env", {}))
+    add_dirs = [str(RMK_HOME), str(SKILL_DIR), str(CONFIG_DIR)] + [X(d) for d in HL.get("add_dirs", [])]
+    allowed = ["Read", "Write", "Edit", "Glob", "Grep", "Skill",
+               "Bash(rmk:*)", f"Bash({rmk}:*)", f"Bash({PY} {rmk}:*)", "Bash(pdftoppm:*)", "Bash(pdftotext:*)",
+               "Bash(pdfinfo:*)", "Bash(ls:*)", "Bash(mkdir:*)", "Bash(cp:*)", "Bash(grep:*)"] \
+        + [f"Bash({c}:*)" for c in HL.get("extra_commands", ["tectonic"])]
+    cmd = [X(HL.get("claude", str(HOME / ".local/bin/claude"))), "-p", prompt, "--model", HL.get("model", "opus"),
+           "--permission-mode", "acceptEdits", "--allowedTools", *allowed, "--add-dir", *add_dirs]
+    if os.environ.get("RMK_DRY_HEADLESS"):
+        print("DRY RUN, would run:", cmd[:2], "...", cmd[3:])
+        return 0, "dry run"
+    timeout = int(HL.get("timeout_min", 90)) * 60
+    try:
+        r = subprocess.run(cmd, cwd=HOME_REPO, env=env, capture_output=True, text=True, timeout=timeout)
+        out, rc = r.stdout + r.stderr, r.returncode
+    except subprocess.TimeoutExpired:
+        out, rc = f"timed out after {timeout}s", -1
+    (RMK_HOME / "watch_claude_last.txt").write_text(out)
+    print(out[-3000:])
+    return rc, out[-1500:]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    c = sp.add_parser("check"); c.add_argument("pdf"); c.add_argument("--tex")
+    c.add_argument("--allow-token", action="append"); c.add_argument("--allow-figure", action="append")
+    c.add_argument("--term-ok"); c.set_defaults(f=cmd_check)
+    c = sp.add_parser("attest"); c.add_argument("pdf"); c.add_argument("--note", required=True); c.set_defaults(f=cmd_attest)
+    c = sp.add_parser("send"); c.add_argument("pdf"); c.add_argument("--project", required=True)
+    c.add_argument("--tex"); c.add_argument("--name"); c.set_defaults(f=cmd_send)
+    c = sp.add_parser("status"); c.add_argument("doc", nargs="?"); c.set_defaults(f=cmd_status)
+    c = sp.add_parser("pull"); c.add_argument("doc"); c.set_defaults(f=cmd_pull)
+    c = sp.add_parser("crop"); c.add_argument("doc"); c.add_argument("--page", type=int, required=True)
+    c.add_argument("--box", type=int, nargs=4, required=True); c.add_argument("--out", required=True)
+    c.set_defaults(f=cmd_crop)
+    c = sp.add_parser("scan"); c.set_defaults(f=cmd_scan)
+    c = sp.add_parser("mark"); c.add_argument("doc")
+    c.add_argument("state", choices=["not_ready", "reviewed", "closed"]); c.set_defaults(f=cmd_mark)
+    c = sp.add_parser("project-done"); c.add_argument("project"); c.add_argument("--dir"); c.add_argument("--kb")
+    c.set_defaults(f=cmd_project_done)
+    c = sp.add_parser("watch"); c.add_argument("action", choices=["on", "off", "status", "run"])
+    g = c.add_mutually_exclusive_group(); g.add_argument("--hours", type=float, default=48)
+    g.add_argument("--always", action="store_true")
+    c.add_argument("--quiet", action="store_true", help="status: print only problems (for a session-start hook)")
+    c.set_defaults(f=cmd_watch)
+    a = ap.parse_args()
+    a.f(a)
+
+
+if __name__ == "__main__":
+    main()
