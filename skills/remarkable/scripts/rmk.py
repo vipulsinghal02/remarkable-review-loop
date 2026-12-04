@@ -345,6 +345,75 @@ def _content_kept(orig_png, ann_png):
     return float((best[content] <= 45).mean())
 
 
+RMC = X(os.environ.get("RMC", CFG.get("rmc", str(RMK_HOME / "rmc_venv" / "bin" / "rmc"))))
+
+
+def _device_pages(bundle_dir):
+    """[(page_id, original_page_index or None)] in device order, from the bundle's .content."""
+    content = next(Path(bundle_dir).glob("*.content"), None)
+    if not content:
+        return None
+    c = json.loads(content.read_text())
+    pages = [p for p in c.get("cPages", {}).get("pages", []) if not p.get("deleted")]
+    pages.sort(key=lambda p: p.get("idx", {}).get("value", ""))
+    return [(p["id"], p.get("redir", {}).get("value")) for p in pages]
+
+
+def _render_rm(rm_file, out_png, scale=2.0):
+    """Draw a v6 .rm page with rmc (SVG out) + Pillow. Unlike geta, nothing outside the original
+    page area is clipped. Returns False if rmc is missing or the page cannot be drawn."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    if not Path(RMC).exists():
+        return False
+    r = subprocess.run([RMC, "-t", "svg", str(rm_file)], capture_output=True, text=True)
+    m = re.search(r'viewBox="([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+)"', r.stdout)
+    if r.returncode != 0 or not m:
+        return False
+    x0, y0, w, h = map(float, m.groups())
+    img = Image.new("RGB", (max(1, int(w * scale)), max(1, int(h * scale))), "white")
+    for st, pts in re.findall(r'<polyline style="([^"]*)"[^>]*points="([^"]*)"', r.stdout):
+        col = re.search(r"stroke:rgb\((\d+), ?(\d+), ?(\d+)\)", st)
+        wid = re.search(r"stroke-width:([\d.]+)", st)
+        op = re.search(r"opacity:([\d.]+)", st)
+        xy = [((float(a) - x0) * scale, (float(b) - y0) * scale)
+              for a, b in (p.split(",") for p in pts.split())]
+        if len(xy) < 2:
+            continue
+        rgb = tuple(int(v) for v in col.groups()) if col else (0, 0, 0)
+        lw = max(1, int(round(float(wid.group(1)) * scale))) if wid else 2
+        if op and float(op.group(1)) < 1:  # highlighter: blend onto the page
+            layer = Image.new("RGB", img.size, "white")
+            ImageDraw.Draw(layer).line(xy, fill=rgb, width=lw, joint="curve")
+            darker = Image.fromarray(np.minimum(np.asarray(img), np.asarray(layer)))
+            img = Image.blend(img, darker, float(op.group(1)))
+        else:
+            ImageDraw.Draw(img).line(xy, fill=rgb, width=lw, joint="curve")
+    img.save(out_png)
+    return True
+
+
+def _rmc_pages(pdir, n_ann):
+    """{device page number: png} for pages drawn from the raw .rm files (inserted pages, notebooks)."""
+    zips = list((pdir / "dl").glob("*.zip")) + list((pdir / "dl").glob("*.rmdoc"))
+    if not zips or not Path(RMC).exists():
+        return {}
+    bdir = pdir / "bundle"
+    with zipfile.ZipFile(zips[0]) as z:
+        z.extractall(bdir)
+    order = _device_pages(bdir)
+    if not order or len(order) != n_ann:
+        return {}
+    out = {}
+    for i, (pid, redir) in enumerate(order):
+        rm = next(bdir.glob(f"*/{pid}.rm"), None)
+        if redir is None and rm is not None:
+            png = pdir / f"rm_p{i+1:02d}.png"
+            if _render_rm(rm, png):
+                out[i + 1] = str(png)
+    return out
+
+
 def cmd_pull(a):
     reg = load_registry()
     if a.doc not in reg:
@@ -402,6 +471,13 @@ def do_pull(reg, key, verbose=False):
         else:
             pages.append({"ann_page": i + 1, "orig_page": None, "inserted": True,
                           "annotated_png": ap, "ink_png": ap, "boxes": [], "ink_px": None})
+
+    # inserted pages and notebook pages: geta clips ink outside the original page area, so draw
+    # them from the raw .rm files with rmc when it is installed
+    rmc_png = _rmc_pages(pdir, len(ann))
+    for p in pages:
+        if p["inserted"] and p["ann_page"] in rmc_png:
+            p["ink_png"] = p["rm_png"] = rmc_png[p["ann_page"]]
 
     # READY pre-check without Claude: has the top 30% of device page 1 changed since the last pull
     # (or, on the first pull, since the original page 1 / a blank page)?

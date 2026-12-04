@@ -1,6 +1,7 @@
 {
   "rmk_home": "~/.local/share/rmk",
   "python": "/usr/bin/python3",
+  "rmc": "~/.local/share/rmk/rmc_venv/bin/rmc",
   "remote_root": "/Claude",
   "home_repo": "~/repos/my-project",
   "latex_cmd": "tectonic",

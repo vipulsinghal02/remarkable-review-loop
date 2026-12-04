@@ -66,6 +66,7 @@ You can also check by hand at any time.
    - poppler-utils (`pdftoppm`, `pdftotext`, `pdfinfo`, `pdfimages`, `pdfdetach`)
    - a LaTeX engine for the review notes (`tectonic` works well)
    - Claude Code (`claude` on the PATH) for unattended rounds
+   - optional: [rmc](https://github.com/ricklupton/rmc) in its own venv, for inserted and notebook pages
 3. **Install:** `./install.sh`. This symlinks the three skills into `~/.claude/skills/`, creates
    `~/.config/rmk/` from `config.example/`, and puts an `rmk` command in `~/.local/bin`.
 4. **Configure** `~/.config/rmk/`:
@@ -86,9 +87,10 @@ You can also check by hand at any time.
 
 ## Known limits
 
-- **Clipped inserted pages:** `rmapi geta` draws inserted pages at the document's page size, so the
-  left side of handwriting on an inserted page can be clipped. The raw `.rm` files are kept in the
-  download, and [rmc](https://github.com/ricklupton/rmc) can render them.
+- **Inserted pages:** `rmapi geta` draws inserted pages at the document's page size, so the left side
+  of handwriting on an inserted page can be clipped. Install [rmc](https://github.com/ricklupton/rmc)
+  (`python3 -m venv <rmk_home>/rmc_venv && <rmk_home>/rmc_venv/bin/pip install rmc`) and `pull`
+  redraws inserted and notebook pages from the raw `.rm` files instead, unclipped.
 - **Pen types:** only the fineliner has been tested so far; highlighter and pencil rendering is
   unverified.
 - **Security:** everything you send goes through the reMarkable cloud. The gate and the visual review

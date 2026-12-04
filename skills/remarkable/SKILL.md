@@ -80,7 +80,8 @@ rmk watch  on [--hours 48 | --always] | off | status
   top of page 1.
 - **R3. Read the annotations.**
   - For each page `pull` lists with ink, read `ink_pNN.png`: the user's ink in colour over a faded
-    copy of the page. For pages the user inserted, and for notebooks, this is the page itself.
+    copy of the page. For pages the user inserted, and for notebooks, this is the page itself
+    (`rm_pNN.png`, drawn unclipped from the `.rm` file when `rmc` is installed).
   - Read `ann-NN.png` (the full annotated page) when the context is unclear, or re-render the page
     from `annotated.pdf` at 200 dpi.
   - Never guess at illegible words: write `[illegible]` and ask.
@@ -147,5 +148,7 @@ and record the project as set up with no folder.
     files once annotated).
   - It keeps the original page size and renders the fineliner cleanly.
   - **Inserted pages come out clipped on the left**, because they are drawn at the document's page
-    size. The `.rm` files in the bundle can be rendered with `rmc` (pip `rmc`) to recover the
-    clipped part. Until then, mark clipped words `[clipped]` and give the guessed reading.
+    size. When `rmc` is installed (`rmc` in `config.json`, default `<rmk_home>/rmc_venv/bin/rmc`),
+    `pull` redraws inserted pages and notebook pages from the bundle's `.rm` files (page order from
+    the `.content` file's `cPages`) as `rm_pNN.png`, which then becomes the page's `ink_png`. Without
+    `rmc`, mark clipped words `[clipped]` and give the guessed reading.
