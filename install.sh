@@ -32,4 +32,6 @@ WRAP
 chmod +x "$HOME/.local/bin/rmk"
 echo "created ~/.local/bin/rmk (python: $PY)"
 "$PY" -c "import numpy, PIL, scipy" 2>/dev/null || echo "WARNING: $PY lacks numpy / Pillow / scipy (pip install numpy pillow scipy)"
+PDFPY=$(python3 -c "import json,os;c=json.load(open('$CONF/config.json'));print(os.path.expanduser(c.get('pdf_python',os.path.join(c.get('rmk_home','~/.local/share/rmk'),'rmc_venv/bin/python'))))")
+"$PDFPY" -c "import pypdf" 2>/dev/null || echo "NOTE: no pypdf in $PDFPY; rmk pad needs it (see README, Setup)"
 for t in pdftoppm pdftotext pdfinfo pdfimages pdfdetach; do command -v $t >/dev/null || echo "WARNING: $t not found (install poppler-utils)"; done

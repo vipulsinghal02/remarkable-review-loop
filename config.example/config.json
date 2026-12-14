@@ -2,6 +2,8 @@
   "rmk_home": "~/.local/share/rmk",
   "python": "/usr/bin/python3",
   "rmc": "~/.local/share/rmk/rmc_venv/bin/rmc",
+  "pdf_python": "~/.local/share/rmk/rmc_venv/bin/python",
+  "screen_aspect": 1.3333,
   "remote_root": "/Claude",
   "home_repo": "~/repos/my-project",
   "latex_cmd": "tectonic",

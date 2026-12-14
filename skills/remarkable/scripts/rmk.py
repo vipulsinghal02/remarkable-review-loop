@@ -25,7 +25,7 @@ DOC is "<project>/<name>" as printed by `status`.
 Configuration: $RMK_CONFIG (default ~/.config/rmk): config.json, policy.json, policy.md,
 project_setup.md, checks_local.py, reviewer_habits.md. See config.example/ in the repo.
 """
-import argparse, datetime as dt, glob, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, zipfile
+import argparse, datetime as dt, glob, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 
 HOME = Path.home()
@@ -33,6 +33,7 @@ CONFIG_DIR = Path(os.environ.get("RMK_CONFIG", HOME / ".config" / "rmk"))
 CFG = json.loads((CONFIG_DIR / "config.json").read_text()) if (CONFIG_DIR / "config.json").exists() else {}
 X = lambda p: os.path.expanduser(str(p))
 RMK_HOME = Path(X(os.environ.get("RMK_HOME", CFG.get("rmk_home", HOME / ".local" / "share" / "rmk"))))
+LATEX_CMD = os.environ.get("RMK_LATEX", CFG.get("latex_cmd", "tectonic"))
 RMAPI = X(os.environ.get("RMAPI", CFG.get("rmapi", str(RMK_HOME / "bin" / "rmapi"))))
 REMOTE_ROOT = "/" + CFG.get("remote_root", "/Claude").strip("/")
 PY = X(CFG.get("python", sys.executable))
@@ -191,6 +192,16 @@ def cmd_check(a):
     if not a.tex:
         warnings.append("no --tex given: source-level checks skipped")
 
+    # page shape: a page not shaped like the screen shows with grey bands the user can write in but
+    # that are not part of the PDF, and the toolbar covers its left edge (see `rmk pad`)
+    m = re.search(r"Page size:\s+([\d.]+) x ([\d.]+) pts", run(["pdfinfo", str(pdf)]).stdout)
+    if m:
+        W, H = map(float, m.groups())
+        scr = float(CFG.get("screen_aspect", 4 / 3))
+        want = scr if W >= H else 1 / scr
+        if abs((W / H) / want - 1) > 0.03:
+            warnings.append(f"page {W:.0f} x {H:.0f} pt is not shaped like the screen "
+                            f"({'4:3' if W >= H else '3:4'}); send a copy made with `rmk pad` instead")
     rep = {"pdf": str(pdf), "sha256": sha, "tex": a.tex and str(Path(a.tex).resolve()),
            "checked_at": now(), "blocking": blocking, "warnings": warnings,
            "raster_pages": raster_pages, "page_images": sorted(map(str, outdir.glob("*.png"))),
@@ -359,42 +370,100 @@ def _device_pages(bundle_dir):
     return [(p["id"], p.get("redir", {}).get("value")) for p in pages]
 
 
-def _render_rm(rm_file, out_png, scale=2.0):
-    """Draw a v6 .rm page with rmc (SVG out) + Pillow. Unlike geta, nothing outside the original
-    page area is clipped. Returns False if rmc is missing or the page cannot be drawn."""
-    import numpy as np
-    from PIL import Image, ImageDraw
+def _rm_strokes(rm_file):
+    """Strokes of a v6 .rm page, read through rmc's SVG output, as (viewBox, [(rgb, width, opacity, pts)]).
+    rmc's units are PDF points: a PDF page of W x H pt sits at x in [-W/2, W/2], y in [0, H]
+    (checked 2026-12-14 against geta's rendering of a 4:3 Beamer page, to within a pixel).
+    Returns None if rmc is missing or the page cannot be read."""
     if not Path(RMC).exists():
-        return False
+        return None
     r = subprocess.run([RMC, "-t", "svg", str(rm_file)], capture_output=True, text=True)
     m = re.search(r'viewBox="([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+)"', r.stdout)
     if r.returncode != 0 or not m:
-        return False
-    x0, y0, w, h = map(float, m.groups())
-    img = Image.new("RGB", (max(1, int(w * scale)), max(1, int(h * scale))), "white")
+        return None
+    strokes = []
     for st, pts in re.findall(r'<polyline style="([^"]*)"[^>]*points="([^"]*)"', r.stdout):
         col = re.search(r"stroke:rgb\((\d+), ?(\d+), ?(\d+)\)", st)
         wid = re.search(r"stroke-width:([\d.]+)", st)
         op = re.search(r"opacity:([\d.]+)", st)
-        xy = [((float(a) - x0) * scale, (float(b) - y0) * scale)
-              for a, b in (p.split(",") for p in pts.split())]
+        xy = [(float(a), float(b)) for a, b in (q.split(",") for q in pts.split())]
         if len(xy) < 2:
             continue
-        rgb = tuple(int(v) for v in col.groups()) if col else (0, 0, 0)
-        lw = max(1, int(round(float(wid.group(1)) * scale))) if wid else 2
-        if op and float(op.group(1)) < 1:  # highlighter: blend onto the page
+        strokes.append((tuple(int(v) for v in col.groups()) if col else (0, 0, 0),
+                        float(wid.group(1)) if wid else 1.0,
+                        float(op.group(1)) if op else 1.0, xy))
+    return tuple(map(float, m.groups())), strokes
+
+
+def _draw_strokes(img, strokes, x0, y0, scale):
+    """Draw strokes (rmc units) onto a PIL RGB image whose pixel (0, 0) is the point (x0, y0)."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    for rgb, wid, op, pts in strokes:
+        xy = [((a - x0) * scale, (b - y0) * scale) for a, b in pts]
+        lw = max(1, int(round(wid * scale)))
+        if op < 1:  # highlighter: blend onto the page
             layer = Image.new("RGB", img.size, "white")
             ImageDraw.Draw(layer).line(xy, fill=rgb, width=lw, joint="curve")
             darker = Image.fromarray(np.minimum(np.asarray(img), np.asarray(layer)))
-            img = Image.blend(img, darker, float(op.group(1)))
+            img = Image.blend(img, darker, op)
         else:
             ImageDraw.Draw(img).line(xy, fill=rgb, width=lw, joint="curve")
-    img.save(out_png)
+    return img
+
+
+def _render_rm(rm_file, out_png, scale=2.0):
+    """Draw a v6 .rm page with rmc (SVG out) + Pillow. Unlike geta, nothing outside the original
+    page area is clipped. Returns False if rmc is missing or the page cannot be drawn."""
+    from PIL import Image
+    got = _rm_strokes(rm_file)
+    if not got:
+        return False
+    (x0, y0, w, h), strokes = got
+    img = Image.new("RGB", (max(1, int(w * scale)), max(1, int(h * scale))), "white")
+    _draw_strokes(img, strokes, x0, y0, scale).save(out_png)
     return True
 
 
+def _outside_ink(rm_file, ink_png, out_png, dpi=100, tol=2.0, margin=10.0):
+    """For a page of the PDF: geta draws only the ink on the page, so find the strokes outside it
+    (in the grey bands around the page, or beyond). If there are any, draw `ink_png` (the faded page
+    with its ink, at `dpi`) on a canvas large enough to hold every stroke, with all strokes on top.
+    Returns {"n_outside", "png", "offset_px", "boxes"} or None (no rmc or no strokes)."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    got = _rm_strokes(rm_file)
+    if not got or not got[1]:
+        return None
+    _, strokes = got
+    page = Image.open(ink_png).convert("RGB")
+    W, H = page.width * 72 / dpi, page.height * 72 / dpi
+    out = [s for s in strokes
+           if any(x < -W / 2 - tol or x > W / 2 + tol or y < -tol or y > H + tol for x, y in s[3])]
+    if not out:
+        return {"n_outside": 0}
+    pts = np.array([q for s in strokes for q in s[3]])
+    X0 = min(-W / 2, pts[:, 0].min()) - margin
+    Y0 = min(0.0, pts[:, 1].min()) - margin
+    X1 = max(W / 2, pts[:, 0].max()) + margin
+    Y1 = max(H, pts[:, 1].max()) + margin
+    sc = dpi / 72
+    canvas = Image.new("RGB", (int((X1 - X0) * sc) + 1, int((Y1 - Y0) * sc) + 1), "white")
+    off = (int(round((-W / 2 - X0) * sc)), int(round((0 - Y0) * sc)))
+    canvas.paste(page, off)
+    ImageDraw.Draw(canvas).rectangle([off[0] - 1, off[1] - 1, off[0] + page.width, off[1] + page.height],
+                                     outline=(150, 150, 150))
+    canvas = _draw_strokes(canvas, strokes, X0, Y0, sc)
+    canvas.save(out_png)
+    # boxes around the outside strokes, in the canvas's pixels (for `rmk crop`)
+    mimg = _draw_strokes(Image.new("RGB", canvas.size, "white"), out, X0, Y0, sc)
+    mask = (np.asarray(mimg.convert("L")) < 200)
+    return {"n_outside": len(out), "png": str(out_png), "offset_px": list(off), "boxes": _boxes(mask)}
+
+
 def _rmc_pages(pdir, n_ann):
-    """{device page number: png} for pages drawn from the raw .rm files (inserted pages, notebooks)."""
+    """{device page number: {"rm": path to its .rm file or None, "redir": original page index or None,
+    "png": drawing of the page from the .rm file (inserted pages and notebooks only)}}."""
     zips = list((pdir / "dl").glob("*.zip")) + list((pdir / "dl").glob("*.rmdoc"))
     if not zips or not Path(RMC).exists():
         return {}
@@ -407,10 +476,12 @@ def _rmc_pages(pdir, n_ann):
     out = {}
     for i, (pid, redir) in enumerate(order):
         rm = next(bdir.glob(f"*/{pid}.rm"), None)
+        e = {"rm": rm, "redir": redir, "png": None}
         if redir is None and rm is not None:
             png = pdir / f"rm_p{i+1:02d}.png"
             if _render_rm(rm, png):
-                out[i + 1] = str(png)
+                e["png"] = str(png)
+        out[i + 1] = e
     return out
 
 
@@ -472,12 +543,25 @@ def do_pull(reg, key, verbose=False):
             pages.append({"ann_page": i + 1, "orig_page": None, "inserted": True,
                           "annotated_png": ap, "ink_png": ap, "boxes": [], "ink_px": None})
 
-    # inserted pages and notebook pages: geta clips ink outside the original page area, so draw
-    # them from the raw .rm files with rmc when it is installed
-    rmc_png = _rmc_pages(pdir, len(ann))
+    # geta clips ink outside the original page area. Inserted pages and notebook pages are drawn
+    # from the raw .rm files with rmc; on pages of the PDF, ink outside the page (in the grey bands
+    # the tablet shows around a page of another shape) is drawn onto a larger canvas around the page.
+    rmc = _rmc_pages(pdir, len(ann))
     for p in pages:
-        if p["inserted"] and p["ann_page"] in rmc_png:
-            p["ink_png"] = p["rm_png"] = rmc_png[p["ann_page"]]
+        e = rmc.get(p["ann_page"])
+        if not e:
+            continue
+        if p["inserted"]:
+            if e["png"]:
+                p["ink_png"] = p["rm_png"] = e["png"]
+        elif e["rm"] is not None:
+            res = _outside_ink(e["rm"], p["ink_png"], pdir / f"inkfull_p{p['ann_page']:02d}.png", dpi)
+            if res and res["n_outside"]:
+                ox, oy = res["offset_px"]
+                p["ink_outside_page"] = res["n_outside"]
+                p["ink_png"] = p["crop_png"] = res["png"]
+                p["page_offset_px"] = res["offset_px"]
+                p["boxes"] = [[b[0] + ox, b[1] + oy, b[2] + ox, b[3] + oy] for b in p["boxes"]] + res["boxes"]
 
     # READY pre-check without Claude: has the top 30% of device page 1 changed since the last pull
     # (or, on the first pull, since the original page 1 / a blank page)?
@@ -494,7 +578,7 @@ def do_pull(reg, key, verbose=False):
     m, _, _ = _ink_img(ref.resize(p1.size).crop(top), p1.crop(top))
     ready_ink = bool(m.sum() > 60)
 
-    inked = [p for p in pages if p["inserted"] or (p["ink_px"] or 0) > 40]
+    inked = [p for p in pages if p["inserted"] or (p["ink_px"] or 0) > 40 or p.get("ink_outside_page")]
     summary = {"at": now(), "dir": str(pdir), "annotated_pdf": str(ann_pdf),
                "ready_check_png": str(pdir / "ready_check.png"), "ready_ink": ready_ink,
                "n_orig_pages": len(orig), "n_ann_pages": len(ann), "pages": pages,
@@ -512,8 +596,63 @@ def do_pull(reg, key, verbose=False):
     print(f"top of page 1 changed (possible READY FOR REVIEW): {'yes' if ready_ink else 'no'}")
     for p in inked:
         what = "inserted page" if p["inserted"] else f"orig p{p['orig_page']}, {len(p['boxes'])} ink regions"
+        if p.get("ink_outside_page"):
+            what += f", {p['ink_outside_page']} strokes outside the page (drawn around it)"
         print(f"  device p{p['ann_page']:>2}: {what} -> {p['ink_png']}")
     return summary
+
+
+PDF_PY = X(os.environ.get("RMK_PDF_PY", CFG.get("pdf_python", str(RMK_HOME / "rmc_venv" / "bin" / "python"))))
+
+_PAD_SCRIPT = r"""
+import sys
+from pypdf import PdfReader, PdfWriter, Transformation
+from pypdf.generic import ArrayObject, FloatObject, NameObject, RectangleObject
+src, out, left, aspect = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
+w = PdfWriter(clone_from=src)
+for page in w.pages:
+    x0, y0, x1, y1 = map(float, page.cropbox)
+    W, H = x1 - x0, y1 - y0
+    a = aspect if W >= H else 1 / aspect  # slides: landscape screen; documents: portrait screen
+    L = W * left
+    CW = W + L
+    CH = max(H, CW / a)
+    CW = max(CW, CH * a)
+    tx, ty = L - x0, (CH - H) / 2 - y0
+    page.add_transformation(Transformation().translate(tx, ty))
+    for annot in page.get("/Annots") or []:
+        o = annot.get_object()
+        if "/Rect" in o:
+            r = [float(v) for v in o["/Rect"]]
+            o[NameObject("/Rect")] = ArrayObject([FloatObject(r[0] + tx), FloatObject(r[1] + ty),
+                                                  FloatObject(r[2] + tx), FloatObject(r[3] + ty)])
+    box = RectangleObject([0, 0, CW, CH])
+    page.mediabox = box
+    page.cropbox = box
+    for k in ("/TrimBox", "/BleedBox", "/ArtBox"):
+        if k in page:
+            del page[k]
+w.write(out)
+print(f"{CW:.1f} x {CH:.1f} pt; each page {W:.1f} x {H:.1f} pt, unscaled, {L:.1f} pt in from the left, "
+      f"{(CH - H) / 2:.1f} pt above and below")
+"""
+
+
+def cmd_pad(a):
+    """Tablet copy of a PDF: each page's content unscaled on a page of the screen's shape (4:3 for a
+    landscape page such as a slide, 3:4 for a portrait page such as a memo), with room on the left
+    for the toolbar, so the page fills the screen and every stroke
+    the user writes is on the page. The page boxes are enlarged and the content shifted (pypdf, in
+    the rmc venv); nothing is re-typeset, and text and links are kept."""
+    src = Path(a.pdf).resolve()
+    out = Path(a.out).resolve() if a.out else src.with_name(src.stem + "_tablet.pdf")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    aspect = float(CFG.get("screen_aspect", 4 / 3))
+    r = subprocess.run([PDF_PY, "-c", _PAD_SCRIPT, str(src), str(out), str(a.left), str(aspect)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"pad failed (needs pypdf in {PDF_PY}):\n{r.stderr[-2000:]}")
+    print(f"{out}: {r.stdout.strip()}")
 
 
 def cmd_crop(a):
@@ -521,7 +660,7 @@ def cmd_crop(a):
     v = load_registry()[a.doc]["versions"][-1]
     pull = _load(Path(v["pulls"][-1]["dir"]) / "pull.json", None)
     pg = next(p for p in pull["pages"] if p["ann_page"] == a.page)
-    Image.open(pg["annotated_png"]).crop(tuple(a.box)).save(a.out)
+    Image.open(pg.get("crop_png") or pg["annotated_png"]).crop(tuple(a.box)).save(a.out)
     print(a.out)
 
 
@@ -833,6 +972,9 @@ def main():
     c.add_argument("--tex"); c.add_argument("--name"); c.set_defaults(f=cmd_send)
     c = sp.add_parser("status"); c.add_argument("doc", nargs="?"); c.set_defaults(f=cmd_status)
     c = sp.add_parser("pull"); c.add_argument("doc"); c.set_defaults(f=cmd_pull)
+    c = sp.add_parser("pad"); c.add_argument("pdf"); c.add_argument("--out")
+    c.add_argument("--left", type=float, default=0.075, help="left room, as a fraction of the page width")
+    c.set_defaults(f=cmd_pad)
     c = sp.add_parser("crop"); c.add_argument("doc"); c.add_argument("--page", type=int, required=True)
     c.add_argument("--box", type=int, nargs=4, required=True); c.add_argument("--out", required=True)
     c.set_defaults(f=cmd_crop)

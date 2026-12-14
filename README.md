@@ -35,6 +35,12 @@ You can also check by hand at any time.
   (`policy.json`) and optional extra checks (`checks_local.py`) to the PDF text layer and the LaTeX
   sources, and blocks PDFs with attachments. It also renders every page, which Claude must look at
   (`rmk attest`). `rmk send` refuses a file whose exact sha256 has not passed both steps.
+- **Page shape.** The reMarkable 2 and Paper Pro screens are 4:3. A page of another shape (a 16:9
+  slide, an A4 or Letter page) shows with grey bands you can write in, but that ink is outside the
+  PDF page, and the toolbar covers the page's left edge. `rmk pad` makes a tablet copy: each page's
+  content unscaled on a page of the screen's shape (4:3 for landscape pages, 3:4 for portrait), with
+  room on the left for the toolbar. Nothing is re-typeset; text and links are kept. `rmk check` warns
+  when a page is not screen-shaped. Documents written for the tablet can use 3:4 paper from the start.
 - **Ink isolation.**
   - The annotated PDF (from `rmapi geta`) is compared pixel by pixel with the PDF that was sent, so
     only your ink remains.
@@ -66,7 +72,10 @@ You can also check by hand at any time.
    - poppler-utils (`pdftoppm`, `pdftotext`, `pdfinfo`, `pdfimages`, `pdfdetach`)
    - a LaTeX engine for the review notes (`tectonic` works well)
    - Claude Code (`claude` on the PATH) for unattended rounds
-   - optional: [rmc](https://github.com/ricklupton/rmc) in its own venv, for inserted and notebook pages
+   - recommended: a venv at `<rmk_home>/rmc_venv` with [rmc](https://github.com/ricklupton/rmc) and
+     [pypdf](https://pypi.org/project/pypdf/)
+     (`python3 -m venv <rmk_home>/rmc_venv && <rmk_home>/rmc_venv/bin/pip install rmc pypdf`):
+     rmc draws ink that `rmapi geta` would clip, and pypdf makes the screen-shaped copies of `rmk pad`
 3. **Install:** `./install.sh`. This symlinks the three skills into `~/.claude/skills/`, creates
    `~/.config/rmk/` from `config.example/`, and puts an `rmk` command in `~/.local/bin`.
 4. **Configure** `~/.config/rmk/`:
@@ -87,10 +96,13 @@ You can also check by hand at any time.
 
 ## Known limits
 
-- **Inserted pages:** `rmapi geta` draws inserted pages at the document's page size, so the left side
-  of handwriting on an inserted page can be clipped. Install [rmc](https://github.com/ricklupton/rmc)
-  (`python3 -m venv <rmk_home>/rmc_venv && <rmk_home>/rmc_venv/bin/pip install rmc`) and `pull`
-  redraws inserted and notebook pages from the raw `.rm` files instead, unclipped.
+- **Ink outside the page:** `rmapi geta` draws each page at the PDF's page size, so ink outside it
+  is lost: the left side of handwriting on an inserted page, and anything written in the grey bands
+  around a page not shaped like the screen. With rmc installed, `pull` redraws inserted and notebook
+  pages from the raw `.rm` files, and on pages of the PDF draws any strokes outside the page onto a
+  larger canvas around it. (rmc's units are PDF points, with the page at x in [-W/2, W/2] and
+  y in [0, H]; checked on documents in portrait orientation only.) Sending screen-shaped pages
+  (`rmk pad`) avoids the problem.
 - **Pen types:** only the fineliner has been tested so far; highlighter and pencil rendering is
   unverified.
 - **Security:** everything you send goes through the reMarkable cloud. The gate and the visual review

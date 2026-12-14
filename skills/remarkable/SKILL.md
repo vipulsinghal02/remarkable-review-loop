@@ -33,6 +33,7 @@ with the configured Python, which needs numpy, Pillow and scipy). Configuration 
 State and every downloaded or rendered file live in `rmk_home` (from `config.json`).
 
 ```
+rmk pad    <pdf> --out <tablet pdf>   # tablet copy: each page unscaled on a 4:3 page, room on the left
 rmk check  <pdf> --tex <tex>          # upload gate + page images for the visual review
 rmk attest <pdf> --note "<what I looked at>"
 rmk send   <pdf> --project <project> --tex <tex>
@@ -50,6 +51,23 @@ rmk watch  on [--hours 48 | --always] | off | status
 - **S1. Write and compile.** Use the `latex_cmd` from `config.json`. Before writing, read
   `reviewer_habits.md` and apply its patterns, together with the home repo's writing rules
   (`writing_rules` in `config.json`, if set).
+- **S1b. Page shape: fill the screen.** The reMarkable 2 and Paper Pro screens are 4:3. A page of
+  another shape shows with grey bands; the user can write in them, but that ink is outside the PDF
+  page, and the toolbar covers the page's left edge. This applies to every document, not only slides.
+  - **Documents written for the tablet** (memos, reports, review notes): set the paper to the
+    screen's shape from the start, portrait 3:4, for example
+    `\usepackage[paperwidth=150mm,paperheight=200mm,left=22mm,right=12mm,top=14mm,bottom=14mm]{geometry}`,
+    so the left margin clears the toolbar. A document also meant for printing keeps its paper and is
+    padded instead.
+  - **Anything else** (16:9 Beamer decks, A4 or Letter documents, PDFs from elsewhere): send a copy
+    made by `rmk pad <pdf> --out <dir>/<name>_v<N>.pdf`. Each page's content goes unscaled on a page
+    of the screen's shape (4:3 for a landscape page, 3:4 for a portrait one), with 7.5% of the page
+    width clear on the left (`--left`) and the rest above and below. It enlarges the page boxes and
+    shifts the content and link rectangles with pypdf (in `pdf_python`, default the rmc venv), so
+    nothing is re-typeset and text and links survive. Keep the original for presenting or printing;
+    check, attest and send the copy, with the original `.tex` as `--tex`. (pdfpages through
+    tectonic segfaulted on a 126-page Beamer deck, so it is not used.)
+  - `rmk check` warns when a page is not shaped like the screen.
 - **S2. `rmk check`.**
   - **What it checks:** the policy terms in `policy.json`, figure names matching the blocked-figure
     pattern, PDF attachments, and whatever `checks_local.py` adds. It reads the PDF text layer
@@ -147,6 +165,12 @@ and record the project as set up with no folder.
   - It first downloads the raw bundle `<name>.zip` (`.content`, `.metadata`, `.pdf`, plus `.rm` ink
     files once annotated).
   - It keeps the original page size and renders the fineliner cleanly.
+  - **Ink outside a PDF page is dropped by geta.** `pull` reads each page's `.rm` file with `rmc` and
+    finds strokes outside the page. rmc's units are PDF points, and a page of W x H pt sits at
+    x in [-W/2, W/2], y in [0, H] (checked against geta on a 4:3 Beamer page, 2026-12-14). Where
+    there are any, the page's `ink_png` becomes `inkfull_pNN.png`: the faded page in a grey frame
+    on a larger canvas, with every stroke drawn. `pull.json` records `ink_outside_page` (the
+    count of strokes outside the page) and `page_offset_px`. `crop` then cuts from that canvas.
   - **Inserted pages come out clipped on the left**, because they are drawn at the document's page
     size. When `rmc` is installed (`rmc` in `config.json`, default `<rmk_home>/rmc_venv/bin/rmc`),
     `pull` redraws inserted pages and notebook pages from the bundle's `.rm` files (page order from
