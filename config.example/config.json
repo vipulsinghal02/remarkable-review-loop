@@ -8,6 +8,7 @@
   "home_repo": "~/repos/my-project",
   "latex_cmd": "tectonic",
   "writing_rules": "~/repos/my-project/CLAUDE.md",
+  "paper_radio": "ask",
   "headless": {
     "model": "opus",
     "timeout_min": 90,

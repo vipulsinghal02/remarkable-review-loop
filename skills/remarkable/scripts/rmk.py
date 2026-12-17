@@ -936,6 +936,8 @@ Rules for an unattended round:
 7. Edit only new files (never overwrite an existing version), files under {RMK_HOME}, the reviewer-habits
    file, and the files the project-setup instructions name. No git.
 8. Instead of a chat reply (R7), append the R7 summary under a dated heading to {REVIEW_LOG}.
+9. Skip step S6 (Paper Radio). If the `listen` skill is installed, end the summary with one line per new PDF
+   (the original, not the tablet copy), in the form `/listen <absolute path>`, so the user can send it later.
 """
     env = dict(os.environ)
     env["PATH"] = ":".join([X(p) for p in HL.get("path_prepend", [])] + [str(HOME / ".local/bin"), "/usr/local/bin", "/usr/bin", "/bin"])

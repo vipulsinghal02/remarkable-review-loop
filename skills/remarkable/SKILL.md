@@ -23,7 +23,7 @@ with the configured Python, which needs numpy, Pillow and scipy). Configuration 
 
 | File | Holds |
 |---|---|
-| `config.json` | paths, home repo, LaTeX command, headless settings |
+| `config.json` | paths, home repo, LaTeX command, headless settings, `paper_radio` (S6) |
 | `policy.md` | what may and may not go to the tablet, in words; **read it before sending** |
 | `policy.json` | the automatic policy terms |
 | `checks_local.py` | optional extra automatic checks |
@@ -86,6 +86,19 @@ rmk watch  on [--hours 48 | --always] | off | status
   and an attest for the **same sha256**, so any recompile needs a new check.
 - **S5. `rmk send --project <p>`.** The document goes to `<remote root>/<p>/<name>`. A `_v<N>` suffix
   on the name sets the version. Tell the user what was sent and where.
+- **S6. Paper Radio (optional).** Only if the `listen` skill is installed (`~/.claude/skills/listen`).
+  It narrates a document and sends it to the user's Paper Radio app, so they can listen to it
+  away from the desk before annotating it. Follow `paper_radio` in `config.json`:
+  - `"ask"` (the default when the key is missing): after S5, ask once whether to send it to
+    Paper Radio as well.
+  - `"always"`: do it without asking.
+  - `"never"`: skip this step.
+
+  To send it, load the `listen` skill with the Skill tool. Narrate the original PDF, not the
+  `rmk pad` tablet copy, and pass the `.tex` so equations are taken from it exactly. Use the
+  `standard` length unless the user says otherwise, and `gist` for review notes. Paper Radio stores
+  the document in the user's own claude.ai account. `policy.md` governs the tablet: if it also
+  restricts Claude services, follow it here. Unattended rounds skip S6 (the watcher's prompt says so).
 
 ## Review round (R1 to R7)
 
@@ -131,7 +144,7 @@ rmk watch  on [--hours 48 | --always] | off | status
   - **Tablet documents** have no source to edit: the review notes carry the answers, and anything new
     I write goes in the project's folder.
   - **Send:** run S2 to S5 on each PDF; the notes go as `<base>_v<N+1>_REVIEW_NOTES`. Then run
-    `rmk mark <doc> reviewed`.
+    `rmk mark <doc> reviewed`. Then S6, with one question covering both PDFs.
 - **R6. Learn.**
   - Log in `reviewer_habits.md` every annotation that reflects a writing habit: grammar, compressed
     or cryptic phrasing, an undefined term, a number without its base, notation, layout, or a figure
