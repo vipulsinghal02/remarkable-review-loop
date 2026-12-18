@@ -20,6 +20,7 @@ R="<python> <this skill>/scripts/rmsesh.py"     # python: "python" in ~/.config/
 | `/rmsesh -a <doc> ... [-d <name>]` | add documents to the scope (default: the active or last dashboard) | `$R scope add <doc> ... [--name <name>]` |
 | `/rmsesh -rm <doc> ... [-d <name>]` | remove documents from the scope | `$R scope rm <doc> ... [--name <name>]` |
 | `/rmsesh -s` | stop the session | `$R stop`, then the ending (below) |
+| `--max-hours H` | end the session after H hours even with steady ink (default 4; `/rmsesh` resumes) | pass to `start` |
 | `--idle M`, `--quiet M` | idle minutes before the session ends (default 60); minutes before a quiet unit is answered (default 5) | pass to `start` |
 
 - `<doc>` is a file name as the user calls it, such as `my_deck_v3`. A registry
@@ -29,6 +30,16 @@ R="<python> <this skill>/scripts/rmsesh.py"     # python: "python" in ~/.config/
 - `-a` and `-rm` change only the scope; they never start a session. A running session follows the
   new scope from its next check. A removed document keeps its state, so re-adding it continues where
   it was.
+
+**Safeties** (settable under `"rmsesh"` in `~/.config/rmk/config.json`):
+
+| Limit | Default | When it is hit |
+|---|---|---|
+| documents per dashboard (`max_docs`) | 5, never more than 10 | `start`/`-a` refuse; tell the user to remove one with `-rm` |
+| where documents may be | only single documents under the remote root (`/Claude/`) | refused: no folders, no wildcards, nothing outside it; the user can move a document into `/Claude/` on the tablet |
+| size (`max_pages`, `max_mb`) | 200 pages, 100 MB | `NEEDS_APPROVAL`: ask the user, giving the page count and size. **Only after their explicit yes** run `$R approve <doc>`, then repeat the command. Approval is remembered per document (`~/.config/rmk/rmsesh_approved.json`). Never approve on your own. |
+| how often each document is checked | the document last written on: every minute; the others: every `slow_check_s` (300 s); all every minute until the first ink | automatic; a switch to another document is seen within 5 min, then it becomes the one checked every minute |
+| session length (`max_hours`) | 4 h | the session ends (`SESSION_ENDED`); answer the events, then tell the user `/rmsesh` resumes |
 
 **Resuming.** Use bare `/rmsesh` after a laptop restart, a closed chat, or a session that ended.
 - If the last session is still within its idle window, it reopens. Otherwise a new session starts

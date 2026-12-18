@@ -130,6 +130,20 @@ one also works.
   - If the laptop sleeps, the checker pauses and carries on when it wakes.
   - After a restart or a closed chat, `/rmsesh` resumes. Ink written in between counts as new, and
     only one checker ever runs.
+- **Safeties.** A session cannot sweep up your whole tablet:
+  - **Number of documents:** at most 5 per dashboard (`max_docs`), and never more than 10 whatever
+    the setting.
+  - **Where documents may be:** only single documents in the `Claude` folder, named one at a time.
+    Folders, wildcards, and anything outside that folder are refused. To read a personal notebook in
+    a session, move it into `Claude/` on the tablet.
+  - **Size:** a document over 200 pages or 100 MB (`max_pages`, `max_mb`) needs your explicit
+    approval once. It is remembered per document, so long-running notebooks work after that.
+  - **How often each document is checked:** the document you last wrote on every minute, the
+    others every 5 minutes (`slow_check_s`).
+  - **Session length:** a session ends after 4 hours even with steady ink (`max_hours`).
+    `/rmsesh` resumes it.
+
+  Set these under `"rmsesh"` in `~/.config/rmk/config.json`.
 - **Cost.** Checking uses no model tokens: one `rmapi stat` per document per minute, and a download
   only when the document changed. Claude works only when a unit is finished. If the cloud
   rate-limits (HTTP 429), the checks back off, to at most one every 10 minutes.

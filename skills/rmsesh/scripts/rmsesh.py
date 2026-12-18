@@ -16,6 +16,13 @@ only). No READY FOR REVIEW is needed. The session ends after --idle minutes with
         --name says otherwise
   scope add|rm DOC ... [--name N]   change a dashboard's documents (a running session follows)
   describe TEXT [--name N]          the dashboard's one-line description (shown by `list`)
+  approve DOC                       record the user's approval of a document over the size limit
+
+Safeties: at most max_docs documents per dashboard (default 5, never more than 10); only single
+documents under the remote root (/Claude), no folders or wildcards; documents over max_pages pages
+(200) or max_mb MB (100) need the user's approval (`approve`); the document last written on is
+checked every minute, the others every slow_check_s seconds (300); a session ends after max_hours
+hours (4) even with steady ink (`/rmsesh` resumes).
   wait  [--interval S]           poll until a unit is finished (exit 0, prints EVENT lines),
                                  idle (2) or stopped (3)
   add   --said TEXT --title TEXT --body FILE [--eid E] [--replace ID]
@@ -39,6 +46,13 @@ DASH = rmk.RMK_HOME / "dashboards"
 ACTIVE = rmk.RMK_HOME / "read_session.json"
 PORT = int(rmk.CFG.get("read_session_port", 8765))
 DPI = 150
+
+# Safeties. Settable under "rmsesh" in ~/.config/rmk/config.json; HARD_MAX_DOCS is not.
+LIM = {"max_docs": 5, "max_pages": 200, "max_mb": 100, "max_hours": 4, "slow_check_s": 300,
+       **rmk.CFG.get("rmsesh", {})}
+HARD_MAX_DOCS = 10
+MAX_DOCS = min(int(LIM["max_docs"]), HARD_MAX_DOCS)
+APPROVED = rmk.CONFIG_DIR / "rmsesh_approved.json"   # large documents the user approved, by remote path
 
 
 def now():
@@ -94,6 +108,48 @@ def resolve_doc(spec):
     sys.exit(f"'{spec}' matches several documents: " + ", ".join(k for k, _ in hits))
 
 
+def checked_doc(spec):
+    """resolve_doc plus the scope safeties: no wildcards, only under the remote root, documents only."""
+    if any(ch in spec for ch in "*?[]"):
+        sys.exit(f"'{spec}': wildcards are not allowed; name each document")
+    key, remote = resolve_doc(spec)
+    root = rmk.REMOTE_ROOT.rstrip("/") + "/"
+    if not remote.startswith(root):
+        sys.exit(f"'{remote}' is outside {root}: reading sessions only watch documents in that folder. "
+                 f"Move it there on the tablet if Claude may read it.")
+    r = rmk.rmapi("stat", remote, check=False)
+    try:
+        typ = json.loads(r.stdout).get("Type")
+    except ValueError:
+        sys.exit(f"cannot stat {remote}: {(r.stdout + r.stderr).strip()[:200]}")
+    if typ != "DocumentType":
+        sys.exit(f"'{remote}' is a folder, not a document: name the documents in it one by one")
+    return key, remote
+
+
+def size_check(remote, bdir, zip_bytes):
+    """Refuse a document over the page or size limit unless the user approved it."""
+    n = len(rmk._device_pages(bdir) or [])
+    mb = zip_bytes / 1e6
+    if n <= LIM["max_pages"] and mb <= LIM["max_mb"]:
+        return
+    ok = load(APPROVED, {}).get(remote)
+    if ok:
+        print(f"{remote}: {n} pages, {mb:.0f} MB, over the limit but approved on {ok['approved']}")
+        return
+    sys.exit(f"NEEDS_APPROVAL: {remote} has {n} pages ({mb:.0f} MB), over the limit of {LIM['max_pages']:g} "
+             f"pages / {LIM['max_mb']:g} MB. Each change means downloading and comparing all of it every "
+             f"check. Ask the user; only with their explicit yes, run `approve {remote}` and add it again.")
+
+
+def cmd_approve(a):
+    key, remote = checked_doc(a.doc)
+    ap = load(APPROVED, {})
+    ap[remote] = {"approved": iso(now()), "key": key}
+    save(APPROVED, ap)
+    print(f"approved {remote} for reading sessions despite its size")
+
+
 def fetch_bundle(remote_path, into):
     """Download the raw bundle (.content, .pdf, .rm files) with `rmapi get`; return the extract dir."""
     into = Path(into)
@@ -106,6 +162,7 @@ def fetch_bundle(remote_path, into):
     bdir = into / "bundle"
     with zipfile.ZipFile(zips[0]) as z:
         z.extractall(bdir)
+    (bdir / ".zip_bytes").write_text(str(zips[0].stat().st_size))
     return bdir
 
 
@@ -395,6 +452,7 @@ def add_doc(meta, key, remote, include_existing=False):
         return
     with tempfile.TemporaryDirectory() as td:
         bdir = fetch_bundle(remote, Path(td) / "b")
+        size_check(remote, bdir, int((bdir / ".zip_bytes").read_text()))
         ps, lay = page_strokes(bdir), pdf_layout(bdir)
     base = {} if include_existing else {pid: [s for s, _ in p["strokes"]] for pid, p in ps.items()}
     meta["docs"][key] = {"remote_path": remote, "modified": None, "pages": base, "seen": dict(base),
@@ -420,7 +478,10 @@ def cmd_scope(a):
     scope = scope_of(meta)
     for sp in a.docs:
         if a.op == "add":
-            key, remote = resolve_doc(sp)
+            key, remote = checked_doc(sp)
+            if key not in scope and len(scope) >= MAX_DOCS:
+                sys.exit(f"the scope already has {len(scope)} document{'s' if len(scope) != 1 else ''}, the limit (max_docs {MAX_DOCS}, never "
+                         f"more than {HARD_MAX_DOCS}): {', '.join(scope)}. Remove one with -rm first.")
             add_doc(meta, key, remote)
             if key not in scope:
                 scope.append(key)
@@ -473,9 +534,12 @@ def cmd_start(a):
     specs = a.docs or scope_of(meta)
     if not specs:
         sys.exit(f"dashboard '{name}' is new: name the documents to watch")
+    if len(set(specs)) > MAX_DOCS:
+        sys.exit(f"{len(set(specs))} documents is over the limit of {MAX_DOCS} per dashboard "
+                 f"(max_docs, never more than {HARD_MAX_DOCS}); pick the ones you will read now")
     docs = {}
     for sp in specs:
-        key, remote = (sp, meta["docs"][sp]["remote_path"]) if sp in meta["docs"] else resolve_doc(sp)
+        key, remote = (sp, meta["docs"][sp]["remote_path"]) if sp in meta["docs"] else checked_doc(sp)
         docs[key] = remote
     for key, remote in docs.items():
         add_doc(meta, key, remote, a.include_existing)
@@ -499,8 +563,9 @@ def cmd_start(a):
     save(d / "meta.json", meta)
     last_ink = prev["last_ink"] if resumed else iso(t)
     save(ACTIVE, {"dashboard": name, "state": "active", "docs": list(docs), "idle_min": a.idle,
-                  "quiet_min": a.quiet, "started": prev.get("started") if resumed else iso(t),
-                  "last_ink": last_ink})
+                  "quiet_min": a.quiet, "max_hours": a.max_hours,
+                  "started": prev.get("started") if resumed else iso(t), "last_ink": last_ink,
+                  "active_doc": prev.get("active_doc") if resumed else None})
     if resumed:
         print(f"resuming the open session (last ink {last_ink}; ends after {a.idle:g} idle min)")
     save(DASH / "_last.json", {"name": name})
@@ -528,7 +593,8 @@ def _end(name, why):
 
 
 def poll_once(s, cache, force=False):
-    """One check of every in-scope document. Returns (events, notes, open unit labels, fresh ink?)."""
+    """One check of the in-scope documents: the one last written on (or all, before any ink) every time,
+    the others every slow_check_s. Returns (events, notes, open unit labels, fresh ink?)."""
     name = s["dashboard"]
     d = ddir(name)
     meta = load(d / "meta.json", {})
@@ -538,11 +604,19 @@ def poll_once(s, cache, force=False):
         st = meta["docs"][key]
         for k in ("seen", "last_fresh"):
             st.setdefault(k, {})
+        active = s.get("active_doc")
+        due = (active is None or key == active or key not in cache
+               or (t - cache[key].get("stat_at", t)).total_seconds() >= LIM["slow_check_s"] - 5)
         try:
+            if not due:
+                raise StopIteration
             mod = iso(rmk.remote_modified(st["remote_path"]))
             if key not in cache or cache[key]["mod"] != mod:
                 bdir = fetch_bundle(st["remote_path"], d / "work" / slug(key))
                 cache[key] = {"mod": mod, "bdir": bdir, "ps": page_strokes(bdir), "lay": pdf_layout(bdir)}
+            cache[key]["stat_at"] = t
+        except StopIteration:
+            pass
         except rmk.PullError as e:
             notes.append(f"{key}: {'rate limited (429), backing off' if '429' in str(e) else str(e)[:140]}")
             if key not in cache:
@@ -573,6 +647,8 @@ def poll_once(s, cache, force=False):
     for key, uid in fresh:
         meta["docs"][key]["last_fresh"][uid] = iso(t)
     latest = max(fresh, key=lambda k: units[k]["order"]) if fresh else None
+    if latest:
+        s["active_doc"] = latest[0]
     events, still_open = [], []
     for k, U in sorted(units.items(), key=lambda kv: kv[1]["order"]):
         key, uid = k
@@ -638,11 +714,21 @@ def cmd_wait(a):
             sys.exit(3)
         name = s["dashboard"]
         t = now()
+        too_long = ago_min(s.get("started") or iso(t), t) >= 60 * s.get("max_hours", LIM["max_hours"])
         idle_now = ago_min(s["last_ink"], t) >= s["idle_min"]
-        events, notes, open_units, had_fresh = poll_once(s, cache, force=idle_now)
+        events, notes, open_units, had_fresh = poll_once(s, cache, force=idle_now or too_long)
+        if too_long:
+            why = f"reached the {s.get('max_hours', LIM['max_hours']):g} h session limit; /rmsesh resumes"
+            _end(name, why)
+            for ev in events:
+                print("EVENT " + json.dumps(ev))
+            print(f"SESSION_ENDED: {why}")
+            sys.exit(0 if events else 2)
+        active_doc = s.get("active_doc")
         s = load(ACTIVE, {})
         if had_fresh:
             s["last_ink"] = iso(t)
+            s["active_doc"] = active_doc
             save(ACTIVE, s)
         if events:
             write_status(name, last_check=iso(t), last_ink=s["last_ink"], state="active", open_units=open_units,
@@ -661,7 +747,8 @@ def cmd_wait(a):
         backoff = min(backoff + 120, 600) if any("429" in n for n in notes) else 0
         write_status(name, last_check=iso(t), last_ink=s["last_ink"], state="active", working=False,
                      open_units=open_units, message="; ".join(notes) if notes else "watching",
-                     next_check=iso(t + dt.timedelta(seconds=a.interval + backoff)))
+                     next_check=iso(t + dt.timedelta(seconds=a.interval + backoff)),
+                     active_doc=s.get("active_doc"))
         build_html(name)
         time.sleep(a.interval + backoff)
 
@@ -749,10 +836,12 @@ def main():
     c = sp.add_parser("start"); c.add_argument("docs", nargs="*"); c.add_argument("--name")
     c.add_argument("--new", action="store_true"); c.add_argument("--idle", type=float, default=60)
     c.add_argument("--quiet", type=float, default=5); c.add_argument("--include-existing", action="store_true")
+    c.add_argument("--max-hours", type=float, default=float(LIM["max_hours"]))
     c.set_defaults(f=cmd_start)
     c = sp.add_parser("wait"); c.add_argument("--interval", type=int, default=60); c.set_defaults(f=cmd_wait)
     c = sp.add_parser("scope"); c.add_argument("op", choices=["add", "rm"]); c.add_argument("docs", nargs="+")
     c.add_argument("--name"); c.set_defaults(f=cmd_scope)
+    c = sp.add_parser("approve"); c.add_argument("doc"); c.set_defaults(f=cmd_approve)
     c = sp.add_parser("describe"); c.add_argument("text", nargs="+"); c.add_argument("--name")
     c.set_defaults(f=cmd_describe)
     c = sp.add_parser("add"); c.add_argument("--said", required=True); c.add_argument("--title", required=True)
