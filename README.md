@@ -1,6 +1,11 @@
 # remarkable-review-loop
 
-A review loop between [Claude Code](https://claude.com/claude-code) and a reMarkable tablet.
+Work through documents with [Claude Code](https://claude.com/claude-code) on a reMarkable tablet,
+by hand. There are two ways to do it: a review loop in rounds, and a live reading session.
+
+### Review loop
+
+![Review loop: Claude writes, you annotate on the tablet and write READY FOR REVIEW, Claude triages your ink and sends back the next version with review notes](docs/figures/review-loop.png)
 
 1. Claude writes a document (a LaTeX deck, memo or report) and sends the PDF to your reMarkable.
 2. You read it on the tablet and annotate by hand: questions, corrections, scratch work.
@@ -20,6 +25,25 @@ a project for it in your home repo (as described in `project_setup.md`), then re
 A watcher (cron, every 30 minutes) does all of this unattended. Its polling uses no model tokens:
 a headless Claude session starts only when the top of page 1 of a tracked document has changed.
 You can also check by hand at any time.
+
+### Live reading session
+
+![Live reading session: you write notes while reading, the tablet is checked every minute, and each finished slide is answered on a local dashboard](docs/figures/live-session.png)
+
+Say `/rmsesh -n <name> <document>` and read. Write questions and remarks on the tablet as they come
+up. When you finish a slide, its notes are answered on a dashboard in your browser, usually within
+a few minutes, with LaTeX and figures where they help. The document itself is not changed during a
+session; Claude collects what should change and offers a new version when the session ends. See
+[Live reading sessions](#live-reading-sessions) below.
+
+### Which one
+
+| | **Review loop** | **Live reading session** |
+|---|---|---|
+| You | annotate a whole document, then write READY FOR REVIEW | write notes as you read |
+| Claude | revises the document and sends back a new version plus review notes | answers each slide or section on a dashboard on your laptop, within a few minutes |
+| Rhythm | rounds, hours or days apart; can run unattended | while you read; ends after an hour without new ink |
+| Skills | `/remarkable`, `/remarkable-watch`, `/remarkable-check` | `/rmsesh` |
 
 ## Skills
 
@@ -42,6 +66,14 @@ You can also check by hand at any time.
   content unscaled on a page of the screen's shape (4:3 for landscape pages, 3:4 for portrait), with
   room on the left for the toolbar. Nothing is re-typeset; text and links are kept. `rmk check` warns
   when a page is not screen-shaped. Documents written for the tablet can use 3:4 paper from the start.
+- **4-up copies.** `<pdf_python> skills/remarkable/scripts/nup4.py deck.pdf out.pdf` puts four
+  slides on each 4:3 landscape page in Z order (top left, top right, bottom left, bottom right), with
+  the left 7.5% kept clear for the toolbar. Each slide is copied without re-typesetting. Tablet page N
+  holds slides 4N-3 to 4N. The slide positions are recorded in the PDF, so `/rmsesh` knows which slide
+  ink is on (`--portrait` for 3:4 pages).
+- **Structure and margin checks.** `rmk check` also blocks two faults that page images do not show:
+  a content stream written inline in a page (valid enough for most viewers, but the tablet shows the
+  page blank), and anything drawn in the left 7.5% of a page, under the toolbar (`--allow-left`).
 - **Ink isolation.**
   - The annotated PDF (from `rmapi geta`) is compared pixel by pixel with the PDF that was sent, so
     only your ink remains.
@@ -57,25 +89,50 @@ You can also check by hand at any time.
   - Failed rounds are retried at most twice per pull.
   - `rmk watch status` reports a missing cron line, stale runs, failed rounds and an expired
     reMarkable token.
+## Live reading sessions
 
-- **Reading sessions (`/rmsesh`).**
-  - While you read, the tablet is checked every minute for new pen strokes on the documents in
-    scope.
-  - Strokes are grouped by unit: a slide (one cell of a 4-up copy made by `nup4.py`, or a landscape
-    page), a section of a portrait document (from the PDF bookmarks), or else a page.
-  - A unit is answered once you move to another unit, or draw a small filled square (∎) at its
-    bottom right, or after 5 quiet minutes.
-  - Answers appear on a dashboard served on 127.0.0.1 only (port 8765), newest first, with LaTeX
-    (local MathJax) and images.
-  - The session ends after 60 minutes without new ink.
-  - Each dashboard is a folder under `~/.local/share/rmk/dashboards/` whose `index.html` also opens
-    from disk.
-  - The session runs inside the Claude Code chat that started it. After a restart, `/rmsesh`
-    resumes it.
-- **4-up copies.** `python skills/remarkable/scripts/nup4.py deck.pdf out.pdf` puts four slides on
-  each 4:3 landscape page (Z order, the left 7.5% kept clear for the toolbar), copying each slide
-  without re-typesetting it. It records the slide positions in the PDF so `/rmsesh` knows which
-  slide ink is on (`--portrait` for 3:4).
+| You type | What happens |
+|---|---|
+| `/rmsesh -n [name] <doc> ...` | start a new dashboard on these documents (the name is optional) |
+| `/rmsesh` | resume the last dashboard with its documents |
+| `/rmsesh <name>` | resume that dashboard |
+| `/rmsesh -l` | list dashboards: documents, entries, sessions and a one-line description |
+| `/rmsesh -a <doc> ...` / `-rm <doc> ...` | add or remove documents (`-d <name>` for another dashboard); a running session follows |
+| `/rmsesh -s` | stop |
+
+A document is named the way you would say it (`my_deck_v3`); a remote path or any unique part of
+one also works.
+
+- **What counts as a unit.**
+  - In a 4-up copy, each slide.
+  - On a landscape page, the page.
+  - In a portrait document with bookmarks (LaTeX with hyperref, Markdown via pandoc), each section.
+  - Otherwise each page, including pages you insert on the tablet.
+  - Nearby strokes are grouped first, and each group goes to the unit that holds most of it, so
+    handwriting that runs over a slide's edge stays with its slide.
+- **When a unit is answered.** Only when it looks finished, so half-written notes are never answered:
+  - the next check shows new ink on a different unit, or
+  - you draw a small, roughly filled square (∎, 2–4 mm) near its bottom right (for a section: on the
+    right of the page), or
+  - it has had no new ink for 5 minutes (`--quiet`).
+- **The dashboard.**
+  - One row per unit: a crop of the slide with the new ink in its own colours (older ink pale grey),
+    a transcription of what you wrote, and the answer.
+  - It is served by `python -m http.server` on 127.0.0.1 only (port 8765), so it is not reachable
+    from other machines.
+  - The page refreshes itself every few seconds and shows whether the session is watching or
+    answering, and which slides are still open.
+  - Equations render with a local copy of MathJax.
+  - Every dashboard is a folder under `~/.local/share/rmk/dashboards/<name>/`. Its `index.html` also
+    opens from disk later, equations included.
+- **How long it runs.** The session runs in the Claude Code chat that started it and ends after
+  60 minutes without new ink (`--idle`).
+  - If the laptop sleeps, the checker pauses and carries on when it wakes.
+  - After a restart or a closed chat, `/rmsesh` resumes. Ink written in between counts as new, and
+    only one checker ever runs.
+- **Cost.** Checking uses no model tokens: one `rmapi stat` per document per minute, and a download
+  only when the document changed. Claude works only when a unit is finished. If the cloud
+  rate-limits (HTTP 429), the checks back off, to at most one every 10 minutes.
 
 ## Setup
 
@@ -88,7 +145,7 @@ You can also check by hand at any time.
    ```
    The token is stored in `~/.config/rmapi/rmapi.conf`.
 2. **Dependencies:**
-   - Python with numpy, Pillow and scipy
+   - Python with numpy, Pillow and scipy (and `markdown` for `/rmsesh`)
    - poppler-utils (`pdftoppm`, `pdftotext`, `pdfinfo`, `pdfimages`, `pdfdetach`)
    - a LaTeX engine for the review notes (`tectonic` works well)
    - Claude Code (`claude` on the PATH) for unattended rounds
@@ -96,7 +153,9 @@ You can also check by hand at any time.
      [pypdf](https://pypi.org/project/pypdf/)
      (`python3 -m venv <rmk_home>/rmc_venv && <rmk_home>/rmc_venv/bin/pip install rmc pypdf`):
      rmc draws ink that `rmapi geta` would clip, and pypdf makes the screen-shaped copies of `rmk pad`
-3. **Install:** `./install.sh`. This symlinks the three skills into `~/.claude/skills/`, creates
+   - for `/rmsesh`: a local MathJax, so dashboards work offline:
+     `curl -L --create-dirs -o <rmk_home>/dashboards/_assets/tex-svg.js https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg-full.js`
+3. **Install:** `./install.sh`. This symlinks the four skills into `~/.claude/skills/`, creates
    `~/.config/rmk/` from `config.example/`, and puts an `rmk` command in `~/.local/bin`.
 4. **Configure** `~/.config/rmk/`:
 
@@ -113,6 +172,9 @@ You can also check by hand at any time.
    ```json
    {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "rmk watch status --quiet"}]}]}}
    ```
+
+The diagrams are drawn in TikZ: `docs/figures/*.tex` (build with `tectonic`, then
+`pdftoppm -r 200 -png -singlefile`).
 
 ## Known limits
 

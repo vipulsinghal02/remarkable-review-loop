@@ -1,0 +1,46 @@
+\documentclass[border=8pt]{standalone}
+\input{common.tex}
+\begin{document}
+\begin{tikzpicture}
+  % tablet with a 4-up page
+  \tablet{tab}{0,0}
+  \foreach \x/\y in {-0.45/0.33, 0.48/0.33, -0.45/-0.33, 0.48/-0.33} {
+    \draw[black!30, fill=black!4] ($(tab.center)+(\x-0.42,\y-0.25)$) rectangle ++(0.84,0.5);
+    \fill[black!55] ($(tab.center)+(\x-0.42,\y+0.17)$) rectangle ++(0.84,0.08);
+  }
+  \draw[ink, line width=0.8pt] ($(tab.center)+(-0.70,0.30)$) .. controls +(0.15,0.12) and +(-0.15,-0.1) .. ++(0.45,0.0);
+  \draw[ink, line width=0.8pt] ($(tab.center)+(-0.60,0.18)$) -- ++(0.35,0);
+  \fill[ink] ($(tab.center)+(-0.12,0.10)$) rectangle ++(0.1,0.1);
+  \node[font=\tiny, ink, right] at ($(tab.center)+(-0.02,0.15)$) {$\blacksquare$ done};
+  \node[below=1pt of tab, align=center, font=\small] (tlab) {You read and\\write notes};
+  % checker
+  \node[box, draw=grey, fill=soft, minimum width=3.0cm, minimum height=1.4cm] (check) at (4.4,0) {\textbf{checked every minute}\\new pen strokes only\\(no model tokens)};
+  % decision
+  \node[draw=grey, diamond, aspect=1.9, inner sep=1.5pt, align=center, font=\small, fill=white, line width=0.7pt] (done) at (8.4,0) {slide or section\\finished?};
+  \node[cl, minimum width=3.1cm, minimum height=1.4cm] (ans) at (13.0,0) {\textbf{Claude reads your ink}\\and the document's source,\\writes the answer};
+  % dashboard (browser window)
+  \node[draw=black!60, fill=white, rounded corners=3pt, line width=0.8pt, minimum width=6.4cm, minimum height=2.75cm] (dash) at (11.2,-3.75) {};
+  \fill[black!10, rounded corners=3pt] (dash.north west) rectangle ($(dash.north east)+(0,-0.32)$);
+  \foreach \i/\c in {0/red!60, 1/orange!70, 2/green!50!black!60} \fill[\c] ($(dash.north west)+(0.2+0.2*\i,-0.16)$) circle (0.055);
+  \node[font=\tiny, text=grey] at ($(dash.north)+(0.3,-0.16)$) {127.0.0.1:8765 \ (this laptop only)};
+  \foreach \r/\t in {0/{newest first}, 1/{}} {
+    \draw[black!25, fill=black!3, rounded corners=1.5pt] ($(dash.north west)+(0.2,-0.72-0.95*\r)$) rectangle ++(2.3,-0.8);
+    \draw[ink, line width=0.6pt] ($(dash.north west)+(0.45,-0.95-0.95*\r)$) .. controls +(0.2,0.1) and +(-0.2,-0.1) .. ++(0.9,0);
+    \draw[black!30] ($(dash.north west)+(0.45,-1.2-0.95*\r)$) -- ++(1.6,0);
+    \draw[claude, line width=1.2pt] ($(dash.north west)+(2.75,-0.85-0.95*\r)$) -- ++(1.8,0);
+    \foreach \k in {0,1,2} \draw[black!35] ($(dash.north west)+(2.75,-1.05-0.16*\k-0.95*\r)$) -- ++(3.4-0.5*\k,0);
+  }
+  \node[font=\tiny, text=grey, anchor=south west] at ($(dash.north west)+(0.2,-0.7)$) {your ink};
+  \node[font=\tiny, text=grey, anchor=south west] at ($(dash.north west)+(2.75,-0.7)$) {answer, with \LaTeX};
+  \node[below=1pt of dash, font=\small] {live dashboard on your laptop};
+  % arrows
+  \draw[arr] (tab) -- node[lab, above] {cloud\\sync} (check);
+  \draw[arr] (check) -- (done);
+  \draw[arr] (done.north) -- ++(0,0.75) -| node[lab, above, pos=0.25] {not yet: keep collecting} (check.north);
+  \draw[arr] (done) -- node[lab, above] {yes} (ans);
+  \draw[arr] (ans.south) -- (ans.south |- dash.north);
+  \draw[arr, dashed] (dash.west) -| node[lab, below, pos=0.25] {glance, keep reading} (tlab.south);
+  \node[lab, below=0.15 of done, font=\scriptsize, text=black!70] {you moved to another one,\\drew $\blacksquare$ at its bottom right,\\or 5 quiet minutes};
+  \node[title] at (-1.25,2.55) {Live reading session \normalfont\small\color{grey}\ \ /rmsesh: answers within minutes, while you read};
+\end{tikzpicture}
+\end{document}

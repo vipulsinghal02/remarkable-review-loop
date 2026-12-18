@@ -1,0 +1,24 @@
+\usepackage{fontspec}
+\setsansfont{FiraSans}[Extension=.otf,UprightFont=*-Light,BoldFont=*-Medium,ItalicFont=*-LightItalic]
+\renewcommand{\familydefault}{\sfdefault}
+\usepackage{amssymb}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,shapes.geometric}
+\definecolor{claude}{HTML}{C96442}
+\definecolor{you}{HTML}{2E5E8C}
+\definecolor{ink}{HTML}{B03A2E}
+\definecolor{soft}{HTML}{F3F1EC}
+\definecolor{grey}{HTML}{7A7A7A}
+\tikzset{
+  box/.style={draw, rounded corners=3pt, line width=0.7pt, align=center, inner sep=5pt, font=\small, fill=white},
+  cl/.style={box, draw=claude, fill=claude!7},
+  yo/.style={box, draw=you, fill=you!7},
+  arr/.style={-{Stealth[length=2.6mm]}, line width=0.9pt, draw=grey},
+  lab/.style={font=\scriptsize\itshape, text=grey, align=center},
+  title/.style={font=\bfseries\large, anchor=west},
+}
+% a tablet: rounded rectangle with a page of lines (and optional ink)
+\newcommand{\tablet}[2]{% name, at
+  \node[draw=black!75, fill=black!3, rounded corners=4pt, line width=1pt, minimum width=2.3cm, minimum height=1.75cm] (#1) at (#2) {};
+  \fill[white, draw=black!25] ($(#1.south west)+(0.17,0.15)$) rectangle ($(#1.north east)+(-0.12,-0.15)$);
+}

@@ -1,0 +1,26 @@
+\documentclass[border=8pt]{standalone}
+\input{common.tex}
+\begin{document}
+\begin{tikzpicture}
+  \node[cl, minimum width=3.3cm, minimum height=1.5cm] (write) at (0,0) {\textbf{Claude writes}\\a deck, memo or report\\(LaTeX $\to$ PDF)};
+  \tablet{tab}{5.0,0}
+  \foreach \y in {0.38,0.18,-0.02,-0.22,-0.42} \draw[black!35, line width=0.6pt] ($(tab.center)+(-0.75,\y)$) -- ++(1.45,0);
+  \draw[ink, line width=0.9pt] ($(tab.center)+(-0.80,0.55)$) .. controls +(0.2,0.1) and +(-0.2,-0.1) .. ++(0.6,0.03) .. controls +(0.2,0.1) and +(-0.1,0) .. ++(0.5,0);
+  \node[font=\tiny\bfseries, ink] at ($(tab.center)+(-0.05,0.68)$) {READY FOR REVIEW};
+  \draw[ink, line width=0.8pt] ($(tab.center)+(-0.15,-0.08)$) -- ++(0.55,0);
+  \node[ink, font=\scriptsize\bfseries] at ($(tab.center)+(0.55,-0.05)$) {?};
+  \node[above=1pt of tab, font=\small] (tlab) {reMarkable};
+  \node[yo, minimum width=3.4cm, minimum height=1.5cm] (you) at (10.0,0) {\textbf{You read and annotate}\\by hand, then write\\\textbf{READY FOR REVIEW} on page 1};
+  \node[cl, minimum width=3.6cm, minimum height=1.5cm] (triage) at (10.0,-3.3) {\textbf{Claude isolates your ink}\\and triages each note:\\fix $\cdot$ answer $\cdot$ keep $\cdot$ ask};
+  \node[cl, minimum width=3.6cm, minimum height=1.5cm] (back) at (5.0,-3.3) {\textbf{next version}\\+ review-notes PDF\\(a crop of each note + reply)};
+  \node[box, draw=grey, minimum width=3.3cm, minimum height=1.5cm, fill=soft] (habits) at (0,-3.3) {\textbf{reviewer\_habits.md}\\what you tend to correct,\\read before the next draft};
+  \draw[arr] (write) -- node[lab, below] {upload gate:\\policy check,\\every page\\looked at} (tab);
+  \draw[arr] (tab) -- (you);
+  \draw[arr] (you) -- node[lab, right] {watcher every 30 min\\or /remarkable-check} (triage);
+  \draw[arr] (triage) -- (back);
+  \draw[arr] (back) -- node[lab, right, pos=0.45] {sent\\back} (tab);
+  \draw[arr, dashed] (triage.south) -- ++(0,-0.45) -| node[lab, below, pos=0.25] {learns} (habits.south);
+  \draw[arr, dashed] (habits) -- (write);
+  \node[title] at (-1.65,2.0) {Review loop \normalfont\small\color{grey}\ \ rounds, hours or days apart; can run unattended};
+\end{tikzpicture}
+\end{document}
