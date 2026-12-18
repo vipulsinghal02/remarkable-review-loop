@@ -265,7 +265,7 @@ def unit_of(stroke, p, lay):
         slide = p["redir"] * len(cells) + i + 1
         rect = [x - W / 2, H - y - h, x + w - W / 2, H - y]
         pos = (["top left", "top right", "bottom left", "bottom right"][i] if len(cells) == 4 else f"cell {i + 1}")
-        return f"p{dev}c{i + 1}", f"page {dev}, {pos} (deck page {slide})", (dev, i), rect, "corner"
+        return f"p{dev}c{i + 1}", f"page {dev}, {pos} (PDF page {slide})", (dev, i), rect, "corner"
     if lay["mode"] == "sections":
         pg = p["redir"]
         k = -1
@@ -406,10 +406,17 @@ def write_status(name, **kw):
     save(d / "status.json", st)
 
 
+def cloud_times(name, s):
+    """{document: last time the reMarkable cloud's copy changed}, for the dashboard."""
+    docs = load(ddir(name) / "meta.json", {}).get("docs", {})
+    return {k.split("/")[-1]: docs.get(k, {}).get("cloud_mod") for k in s.get("docs", [])}
+
+
 def build_html(name):
     d = ddir(name)
     meta = load(d / "meta.json", {})
     data = json.dumps({"name": name, "title": meta.get("title", name), "entries": load(d / "entries.json", []),
+                       "changes": load(d / "changes.json", []),
                        "status": load(d / "status.json", {}), "sessions": meta.get("sessions", [])}
                       ).replace("</", "<\\/")
     page = (Path(__file__).parent / "dashboard.html").read_text()
@@ -503,6 +510,31 @@ def cmd_scope(a):
         build_html(name)
         print("the running session follows the new scope from its next check")
     print(f"{name} scope: {', '.join(scope) or '(empty)'}")
+
+
+def cmd_change(a):
+    """Keep the session's running list of edits to make to the documents afterwards."""
+    s = load(ACTIVE, {})
+    name = pick_name(a.name)
+    d = ddir(name)
+    ch = load(d / "changes.json", [])
+    if a.done or a.undo:
+        for c in ch:
+            if c["id"] in (a.done or []) + (a.undo or []):
+                c["done"] = c["id"] in (a.done or [])
+    elif a.rm:
+        ch = [c for c in ch if c["id"] not in a.rm]
+    elif a.text:
+        ev = load(d / "pending" / f"{a.eid}.json", {}) or load(d / "done" / f"{a.eid}.json", {}) if a.eid else {}
+        n = 1 + max([int(c["id"][1:]) for c in ch] or [0])
+        for t in a.text:
+            ch.append({"id": f"c{n}", "at": iso(now()), "doc": a.doc or ev.get("doc") or (s.get("docs") or [""])[0],
+                       "where": a.where or ev.get("where"), "eid": a.eid, "text": t, "done": False})
+            n += 1
+    save(d / "changes.json", ch)
+    build_html(name)
+    for c in ch:
+        print(f"{c['id']} [{'x' if c['done'] else ' '}] {(c['doc'] or '').split('/')[-1]} · {c['where'] or '-'}: {c['text']}")
 
 
 def cmd_describe(a):
@@ -612,6 +644,7 @@ def poll_once(s, cache, force=False):
             if not due:
                 raise StopIteration
             mod = iso(rmk.remote_modified(st["remote_path"]))
+            st["cloud_mod"] = mod
             # the tablet uploads in stages: the new ModifiedClient can appear before the new .rm files, so
             # keep re-downloading for SETTLE_S after a change instead of trusting the first download
             if key not in cache or cache[key]["mod"] != mod or ago_min(mod, t) * 60 < SETTLE_S:
@@ -735,6 +768,7 @@ def cmd_wait(a):
             save(ACTIVE, s)
         if events:
             write_status(name, last_check=iso(t), last_ink=s["last_ink"], state="active", open_units=open_units,
+                         cloud=cloud_times(name, s),
                          working=True, message=f"answering {', '.join(e['where'] for e in events)}")
             build_html(name)
             for ev in events:
@@ -749,6 +783,7 @@ def cmd_wait(a):
             sys.exit(2)
         backoff = min(backoff + 120, 600) if any("429" in n for n in notes) else 0
         write_status(name, last_check=iso(t), last_ink=s["last_ink"], state="active", working=False,
+                     cloud=cloud_times(name, s),
                      open_units=open_units, message="; ".join(notes) if notes else "watching",
                      next_check=iso(t + dt.timedelta(seconds=a.interval + backoff)),
                      active_doc=s.get("active_doc"))
@@ -847,6 +882,11 @@ def main():
     c = sp.add_parser("approve"); c.add_argument("doc"); c.set_defaults(f=cmd_approve)
     c = sp.add_parser("describe"); c.add_argument("text", nargs="+"); c.add_argument("--name")
     c.set_defaults(f=cmd_describe)
+    c = sp.add_parser("change", help="add to / show the list of edits to make after the session")
+    c.add_argument("text", nargs="*", help="one edit per argument; none = just list")
+    c.add_argument("--where"); c.add_argument("--doc"); c.add_argument("--eid"); c.add_argument("--name")
+    c.add_argument("--done", nargs="+"); c.add_argument("--undo", nargs="+"); c.add_argument("--rm", nargs="+")
+    c.set_defaults(f=cmd_change)
     c = sp.add_parser("add"); c.add_argument("--said", required=True); c.add_argument("--title", required=True)
     c.add_argument("--body"); c.add_argument("--eid"); c.add_argument("--replace"); c.add_argument("--dashboard")
     c.set_defaults(f=cmd_add)

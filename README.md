@@ -1,9 +1,28 @@
 # remarkable-review-loop
 
-Work through documents with [Claude Code](https://claude.com/claude-code) on a reMarkable tablet,
-by hand. There are two ways to do it: a review loop in rounds, and a live reading session.
+Read on a reMarkable tablet, write your questions in the margin, and get them answered by
+[Claude Code](https://claude.com/claude-code) on your laptop while you keep reading.
+
+![You read and write on the tablet; your ink syncs to the reMarkable cloud; Claude checks it every minute and answers each slide you finish on a dashboard on your laptop](docs/figures/hero.png)
+
+There are two ways to work. The **live reading session** is the main one: you read, and each slide
+or section you finish is answered within a few minutes. The **review loop** works in rounds: you
+annotate a whole document, and Claude sends back a revised version with review notes.
+
+### Live reading session (the main mode)
+
+![Live reading session: you write notes while reading, the tablet is checked every minute, and each finished slide is answered on a local dashboard](docs/figures/live-session.png)
+
+Say `/rmsesh -n <name> <document>` and read. Write questions and remarks on the tablet as they come
+up. When you finish a slide, its notes are answered on a dashboard in your browser, usually within
+a few minutes, with LaTeX and figures where they help. The document itself is not changed during a
+session. Claude keeps a running list of the edits it needs at the top of the dashboard, and offers a
+new version with them when the session ends. See
+[Live reading sessions](#live-reading-sessions) below.
 
 ### Review loop
+
+![You annotate a whole document and write READY FOR REVIEW; it syncs to the cloud, is picked up within 30 minutes even overnight, and Claude sends back the next version with review notes](docs/figures/review-hero.png)
 
 ![Review loop: Claude writes, you annotate on the tablet and write READY FOR REVIEW, Claude triages your ink and sends back the next version with review notes](docs/figures/review-loop.png)
 
@@ -26,33 +45,86 @@ A watcher (cron, every 30 minutes) does all of this unattended. Its polling uses
 a headless Claude session starts only when the top of page 1 of a tracked document has changed.
 You can also check by hand at any time.
 
-### Live reading session
-
-![Live reading session: you write notes while reading, the tablet is checked every minute, and each finished slide is answered on a local dashboard](docs/figures/live-session.png)
-
-Say `/rmsesh -n <name> <document>` and read. Write questions and remarks on the tablet as they come
-up. When you finish a slide, its notes are answered on a dashboard in your browser, usually within
-a few minutes, with LaTeX and figures where they help. The document itself is not changed during a
-session; Claude collects what should change and offers a new version when the session ends. See
-[Live reading sessions](#live-reading-sessions) below.
-
 ### Which one
 
-| | **Review loop** | **Live reading session** |
+| | **Live reading session** | **Review loop** |
 |---|---|---|
-| You | annotate a whole document, then write READY FOR REVIEW | write notes as you read |
-| Claude | revises the document and sends back a new version plus review notes | answers each slide or section on a dashboard on your laptop, within a few minutes |
-| Rhythm | rounds, hours or days apart; can run unattended | while you read; ends after an hour without new ink |
-| Skills | `/remarkable`, `/remarkable-watch`, `/remarkable-check` | `/rmsesh` |
+| You | write notes as you read | annotate a whole document, then write READY FOR REVIEW |
+| Claude | answers each slide or section on a dashboard on your laptop, within a few minutes | revises the document and sends back a new version plus review notes |
+| Rhythm | while you read; ends after an hour without new ink | rounds, hours or days apart; can run unattended |
+| Skills | `/rmsesh` | `/remarkable`, `/remarkable-watch`, `/remarkable-check` |
 
 ## Skills
 
 | Skill | What it does |
 |---|---|
+| `/rmsesh` | Live reading session: your notes on the documents in scope are answered on a local dashboard as you finish each slide or section. `/rmsesh [name]` resumes, `-n [name] <doc>...` starts a new dashboard, `-l` lists dashboards, `-a`/`-rm <doc>...` change the scope, `-s` stops |
 | `/remarkable` | Sending (upload gate, visual review, upload) and the review round |
 | `/remarkable-watch` | `on` (48 h), `on <N>h`, `always`, `off`, `status`: the 30-minute watcher and its health check |
 | `/remarkable-check` | Check now and review in the current session |
-| `/rmsesh` | Live reading session: your notes on the documents in scope are answered on a local dashboard as you finish each slide or section. `/rmsesh [name]` resumes, `-n [name] <doc>...` starts a new dashboard, `-l` lists dashboards, `-a`/`-rm <doc>...` change the scope, `-s` stops |
+
+## Live reading sessions
+
+| You type | What happens |
+|---|---|
+| `/rmsesh -n [name] <doc> ...` | start a new dashboard on these documents (the name is optional) |
+| `/rmsesh` | resume the last dashboard with its documents |
+| `/rmsesh <name>` | resume that dashboard |
+| `/rmsesh -l` | list dashboards: documents, entries, sessions and a one-line description |
+| `/rmsesh -a <doc> ...` / `-rm <doc> ...` | add or remove documents (`-d <name>` for another dashboard); a running session follows |
+| `/rmsesh -s` | stop |
+
+A document is named the way you would say it (`my_deck_v3`); a remote path or any unique part of
+one also works.
+
+- **What counts as a unit.**
+  - In a 4-up copy, each slide.
+  - On a landscape page, the page.
+  - In a portrait document with bookmarks (LaTeX with hyperref, Markdown via pandoc), each section.
+  - Otherwise each page, including pages you insert on the tablet.
+  - Nearby strokes are grouped first, and each group goes to the unit that holds most of it, so
+    handwriting that runs over a slide's edge stays with its slide.
+- **When a unit is answered.** Only when it looks finished, so half-written notes are never answered:
+  - the next check shows new ink on a different unit, or
+  - you draw a small, roughly filled square (∎, 2–4 mm) near its bottom right (for a section: on the
+    right of the page), or
+  - it has had no new ink for 5 minutes (`--quiet`).
+- **The dashboard.**
+  - One row per unit: a crop of the slide with the new ink in its own colours (older ink pale grey),
+    a transcription of what you wrote, and the answer.
+  - It is served by `python -m http.server` on 127.0.0.1 only (port 8765), so it is not reachable
+    from other machines.
+  - The page refreshes itself every few seconds and shows whether the session is watching or
+    answering, and which slides are still open.
+  - At the top, a running list of the edits the documents need, collected from your notes; Claude
+    offers to make them when the session ends.
+  - "Tablet last synced" shows when the tablet last uploaded to the cloud. If it is old while you
+    are writing, the tablet is not syncing (check its Wi-Fi), so nothing new can be answered.
+  - Equations render with a local copy of MathJax.
+  - Every dashboard is a folder under `~/.local/share/rmk/dashboards/<name>/`. Its `index.html` also
+    opens from disk later, equations included.
+- **How long it runs.** The session runs in the Claude Code chat that started it and ends after
+  60 minutes without new ink (`--idle`).
+  - If the laptop sleeps, the checker pauses and carries on when it wakes.
+  - After a restart or a closed chat, `/rmsesh` resumes. Ink written in between counts as new, and
+    only one checker ever runs.
+- **Safeties.** A session cannot sweep up your whole tablet:
+  - **Number of documents:** at most 5 per dashboard (`max_docs`), and never more than 10 whatever
+    the setting.
+  - **Where documents may be:** only single documents in the `Claude` folder, named one at a time.
+    Folders, wildcards, and anything outside that folder are refused. To read a personal notebook in
+    a session, move it into `Claude/` on the tablet.
+  - **Size:** a document over 200 pages or 100 MB (`max_pages`, `max_mb`) needs your explicit
+    approval once. It is remembered per document, so long-running notebooks work after that.
+  - **How often each document is checked:** the document you last wrote on every minute, the
+    others every 5 minutes (`slow_check_s`).
+  - **Session length:** a session ends after 4 hours even with steady ink (`max_hours`).
+    `/rmsesh` resumes it.
+
+  Set these under `"rmsesh"` in `~/.config/rmk/config.json`.
+- **Cost.** Checking uses no model tokens: one `rmapi stat` per document per minute, and a download
+  only in the 10 minutes after the document changed (the tablet uploads in stages). Claude works only when a unit is finished. If the cloud
+  rate-limits (HTTP 429), the checks back off, to at most one every 10 minutes.
 
 ## How it works
 
@@ -89,65 +161,6 @@ session; Claude collects what should change and offers a new version when the se
   - Failed rounds are retried at most twice per pull.
   - `rmk watch status` reports a missing cron line, stale runs, failed rounds and an expired
     reMarkable token.
-## Live reading sessions
-
-| You type | What happens |
-|---|---|
-| `/rmsesh -n [name] <doc> ...` | start a new dashboard on these documents (the name is optional) |
-| `/rmsesh` | resume the last dashboard with its documents |
-| `/rmsesh <name>` | resume that dashboard |
-| `/rmsesh -l` | list dashboards: documents, entries, sessions and a one-line description |
-| `/rmsesh -a <doc> ...` / `-rm <doc> ...` | add or remove documents (`-d <name>` for another dashboard); a running session follows |
-| `/rmsesh -s` | stop |
-
-A document is named the way you would say it (`my_deck_v3`); a remote path or any unique part of
-one also works.
-
-- **What counts as a unit.**
-  - In a 4-up copy, each slide.
-  - On a landscape page, the page.
-  - In a portrait document with bookmarks (LaTeX with hyperref, Markdown via pandoc), each section.
-  - Otherwise each page, including pages you insert on the tablet.
-  - Nearby strokes are grouped first, and each group goes to the unit that holds most of it, so
-    handwriting that runs over a slide's edge stays with its slide.
-- **When a unit is answered.** Only when it looks finished, so half-written notes are never answered:
-  - the next check shows new ink on a different unit, or
-  - you draw a small, roughly filled square (∎, 2–4 mm) near its bottom right (for a section: on the
-    right of the page), or
-  - it has had no new ink for 5 minutes (`--quiet`).
-- **The dashboard.**
-  - One row per unit: a crop of the slide with the new ink in its own colours (older ink pale grey),
-    a transcription of what you wrote, and the answer.
-  - It is served by `python -m http.server` on 127.0.0.1 only (port 8765), so it is not reachable
-    from other machines.
-  - The page refreshes itself every few seconds and shows whether the session is watching or
-    answering, and which slides are still open.
-  - Equations render with a local copy of MathJax.
-  - Every dashboard is a folder under `~/.local/share/rmk/dashboards/<name>/`. Its `index.html` also
-    opens from disk later, equations included.
-- **How long it runs.** The session runs in the Claude Code chat that started it and ends after
-  60 minutes without new ink (`--idle`).
-  - If the laptop sleeps, the checker pauses and carries on when it wakes.
-  - After a restart or a closed chat, `/rmsesh` resumes. Ink written in between counts as new, and
-    only one checker ever runs.
-- **Safeties.** A session cannot sweep up your whole tablet:
-  - **Number of documents:** at most 5 per dashboard (`max_docs`), and never more than 10 whatever
-    the setting.
-  - **Where documents may be:** only single documents in the `Claude` folder, named one at a time.
-    Folders, wildcards, and anything outside that folder are refused. To read a personal notebook in
-    a session, move it into `Claude/` on the tablet.
-  - **Size:** a document over 200 pages or 100 MB (`max_pages`, `max_mb`) needs your explicit
-    approval once. It is remembered per document, so long-running notebooks work after that.
-  - **How often each document is checked:** the document you last wrote on every minute, the
-    others every 5 minutes (`slow_check_s`).
-  - **Session length:** a session ends after 4 hours even with steady ink (`max_hours`).
-    `/rmsesh` resumes it.
-
-  Set these under `"rmsesh"` in `~/.config/rmk/config.json`.
-- **Cost.** Checking uses no model tokens: one `rmapi stat` per document per minute, and a download
-  only when the document changed. Claude works only when a unit is finished. If the cloud
-  rate-limits (HTTP 429), the checks back off, to at most one every 10 minutes.
-
 ## Setup
 
 1. **rmapi** ([ddvk fork](https://github.com/ddvk/rmapi), v0.0.35 tested):

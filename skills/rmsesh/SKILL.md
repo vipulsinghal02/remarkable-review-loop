@@ -93,7 +93,10 @@ R="<python> <this skill>/scripts/rmsesh.py"     # python: "python" in ~/.config/
      continues an earlier thought.
    - **Relaunch** `$R wait` in the background, unless the output said `SESSION_ENDED`.
 4. **Don't edit documents during a session.**
-   - Collect what should change (unclear text, errors the user found).
+   - Record each edit the document needs (unclear text, an undefined term, an error the user found)
+     as soon as you answer the unit that revealed it:
+     `$R change --eid <eid> "<edit 1>" "<edit 2>" ...`. The dashboard shows the running list
+     at the top. `$R change` alone lists it; `--done c1 c2` ticks edits off once made.
    - Log writing-habit annotations in `~/.config/rmk/reviewer_habits.md`, as step R6 of the
      `remarkable` skill does.
 5. **Ending** (exit 2, `SESSION_ENDED`, or `-s`):
@@ -101,12 +104,13 @@ R="<python> <this skill>/scripts/rmsesh.py"     # python: "python" in ~/.config/
    - Tell the user in chat:
      - entries answered
      - the dashboard url and its file `~/.local/share/rmk/dashboards/<name>/index.html`
-     - the suggested changes, and an offer to make the next version
+     - the open edits from `$R change`, and an offer to make the next version with them (then
+       `--done` the ones made)
 
 ## Files
 
 - `~/.local/share/rmk/dashboards/<name>/`: `index.html` (self-contained; opens from disk, equations
-  included, offline), `entries.json`, `status.json`, `meta.json` (scope, per-document stroke state,
+  included, offline), `entries.json`, `changes.json` (edits to make afterwards), `status.json`, `meta.json` (scope, per-document stroke state,
   sessions, description), `img/`, `pending/`, `done/`.
 - `dashboards/_assets/tex-svg.js`: local MathJax. If it is missing, download it from
   `https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg-full.js`.
@@ -124,6 +128,10 @@ R="<python> <this skill>/scripts/rmsesh.py"     # python: "python" in ~/.config/
     the blob's box and ≥55% of its middle half covered.
   - It catches rough fills 7–12 pt across.
   - It ignores outline squares, letters, words, and scribbled-out words.
+- **"Tablet last synced"** on the dashboard is the cloud copy's timestamp. If the user says ink is
+  missing and that time is old, the tablet isn't syncing (Wi-Fi, sign-in), not the checker. After a
+  change, `wait` downloads the document on every check for 10 min, because the tablet uploads the
+  timestamp before the ink files.
 - **Rate limits:** one `stat` per document per minute. If the cloud rate-limits (429), `wait` waits
   longer between checks, up to 10 minutes.
 - **Don't screenshot the dashboard with Chrome** from Claude Code on macOS: Chrome's updater makes

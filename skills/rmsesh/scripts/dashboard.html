@@ -53,6 +53,15 @@ window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath:
   .resp pre { background: var(--bg); padding: 10px; border-radius: 6px; overflow-x: auto; }
   .resp table { border-collapse: collapse; margin: 6px 0 10px; }
   .resp th, .resp td { border-bottom: 1px solid var(--line); padding: 3px 10px 3px 0; text-align: left; }
+  .changes { background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--warn);
+             border-radius: 10px; padding: 10px 18px; margin-bottom: 18px; }
+  .changes summary { cursor: pointer; font-weight: 600; font-size: 14.5px; }
+  .changes summary span { color: var(--muted); font-weight: 400; }
+  .changes ul { margin: 8px 0 4px; padding-left: 20px; }
+  .changes li { margin: 3px 0; }
+  .changes li.done { color: var(--muted); text-decoration: line-through; }
+  .changes .w { color: var(--muted); font-size: 12.5px; }
+  .stale { color: var(--warn); }
   .empty { color: var(--muted); padding: 40px 18px; text-align: center; }
   #lightbox { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: none; align-items: center;
               justify-content: center; z-index: 10; cursor: zoom-out; }
@@ -66,6 +75,7 @@ window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath:
   <div class="status" id="status"></div>
 </header>
 <main>
+  <details class="changes" id="changes" open style="display:none"></details>
   <div class="cols"><div>Your annotation</div><div>Response</div></div>
   <div id="entries"></div>
 </main>
@@ -73,6 +83,7 @@ window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath:
 <script type="application/json" id="data">__DATA__</script>
 <script>
 const DATA = JSON.parse(document.getElementById('data').textContent);
+let changes = DATA.changes || [], lastCh = JSON.stringify(changes);
 let entries = DATA.entries, status = DATA.status, seen = new Set(entries.map(e => e.id)), lastJSON = JSON.stringify(entries);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const hm = t => t ? new Date(t).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : '–';
@@ -91,11 +102,30 @@ function renderStatus() {
   }
   el.innerHTML = `<span><span class="dot ${cls}"></span><span class="state">${label}</span></span>`
     + (s.docs ? `<span>${s.docs.map(esc).join(', ')}</span>` : '')
-    + `<span>last check ${hms(s.last_check)}</span>` + idle
+    + `<span>last check ${hms(s.last_check)}</span>` + cloudSpan(s) + idle
     + ((s.open_units || []).length ? `<span>reading: ${s.open_units.map(esc).join(', ')} (answered when you move on or draw ∎)</span>` : '')
     + (s.message && !['watching'].includes(s.message) ? `<span>${esc(s.message)}</span>` : '')
     + `<span>${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}</span>`
     + (live ? '' : '<span>(opened from disk: not live)</span>');
+}
+
+function cloudSpan(s) {
+  const c = Object.values(s.cloud || {}).filter(Boolean).sort().pop();
+  if (!c) return '';
+  const ago = Math.round((Date.now() - new Date(c)) / 60000);
+  // a stale cloud copy while you are writing means the tablet is not syncing (Wi-Fi, sign-in)
+  return `<span class="${ago > 15 ? 'stale' : ''}" title="when the tablet last uploaded changes to the reMarkable cloud">`
+       + `tablet last synced ${day(c)} ${hm(c)} (${ago < 1 ? 'just now' : ago + ' min ago'})</span>`;
+}
+
+function renderChanges() {
+  const box = document.getElementById('changes');
+  if (!changes.length) { box.style.display = 'none'; return; }
+  const open = changes.filter(c => !c.done).length;
+  box.style.display = '';
+  box.innerHTML = `<summary>Edits to make after the session <span>· ${open} open, ${changes.length - open} done</span></summary><ul>`
+    + changes.map(c => `<li class="${c.done ? 'done' : ''}">${esc(c.text)} <span class="w">· ${esc((c.doc || '').split('/').pop())}${c.where ? ', ' + esc(c.where) : ''}</span></li>`).join('')
+    + '</ul>';
 }
 
 function renderEntries(fresh) {
@@ -123,9 +153,12 @@ document.addEventListener('click', ev => {
 
 async function poll() {
   try {
-    const [en, st] = await Promise.all([fetch('entries.json?t=' + Date.now()).then(r => r.json()),
-                                        fetch('status.json?t=' + Date.now()).then(r => r.json())]);
+    const [en, st, ch] = await Promise.all([fetch('entries.json?t=' + Date.now()).then(r => r.json()),
+                                        fetch('status.json?t=' + Date.now()).then(r => r.json()),
+                                        fetch('changes.json?t=' + Date.now()).then(r => r.ok ? r.json() : []).catch(() => [])]);
     status = st;
+    const cj = JSON.stringify(ch);
+    if (cj !== lastCh) { changes = ch; lastCh = cj; renderChanges(); }
     const j = JSON.stringify(en);
     if (j !== lastJSON) {
       const fresh = new Set(en.filter(e => !seen.has(e.id)).map(e => e.id));
@@ -136,7 +169,7 @@ async function poll() {
 }
 
 document.getElementById('title').textContent = DATA.title;
-renderStatus(); renderEntries(new Set());
+renderStatus(); renderChanges(); renderEntries(new Set());
 document.getElementById('mjx').addEventListener('load', () => MathJax.startup.promise.then(() => renderEntries(new Set())));
 if (location.protocol.startsWith('http')) { setInterval(poll, 3000); setInterval(renderStatus, 30000); }
 </script>
