@@ -28,6 +28,7 @@ You can also check by hand at any time.
 | `/remarkable` | Sending (upload gate, visual review, upload) and the review round |
 | `/remarkable-watch` | `on` (48 h), `on <N>h`, `always`, `off`, `status`: the 30-minute watcher and its health check |
 | `/remarkable-check` | Check now and review in the current session |
+| `/rmsesh` | Live reading session: your notes on the documents in scope are answered on a local dashboard as you finish each slide or section. `/rmsesh [name]` resumes, `-n [name] <doc>...` starts a new dashboard, `-l` lists dashboards, `-a`/`-rm <doc>...` change the scope, `-s` stops |
 
 ## How it works
 
@@ -56,6 +57,25 @@ You can also check by hand at any time.
   - Failed rounds are retried at most twice per pull.
   - `rmk watch status` reports a missing cron line, stale runs, failed rounds and an expired
     reMarkable token.
+
+- **Reading sessions (`/rmsesh`).**
+  - While you read, the tablet is checked every minute for new pen strokes on the documents in
+    scope.
+  - Strokes are grouped by unit: a slide (one cell of a 4-up copy made by `nup4.py`, or a landscape
+    page), a section of a portrait document (from the PDF bookmarks), or else a page.
+  - A unit is answered once you move to another unit, or draw a small filled square (∎) at its
+    bottom right, or after 5 quiet minutes.
+  - Answers appear on a dashboard served on 127.0.0.1 only (port 8765), newest first, with LaTeX
+    (local MathJax) and images.
+  - The session ends after 60 minutes without new ink.
+  - Each dashboard is a folder under `~/.local/share/rmk/dashboards/` whose `index.html` also opens
+    from disk.
+  - The session runs inside the Claude Code chat that started it. After a restart, `/rmsesh`
+    resumes it.
+- **4-up copies.** `python skills/remarkable/scripts/nup4.py deck.pdf out.pdf` puts four slides on
+  each 4:3 landscape page (Z order, the left 7.5% kept clear for the toolbar), copying each slide
+  without re-typesetting it. It records the slide positions in the PDF so `/rmsesh` knows which
+  slide ink is on (`--portrait` for 3:4).
 
 ## Setup
 

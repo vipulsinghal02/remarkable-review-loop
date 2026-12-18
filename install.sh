@@ -8,7 +8,7 @@ CONF="${RMK_CONFIG:-$HOME/.config/rmk}"
 mkdir -p "$SKILLS" "$HOME/.local/bin" "$CONF"
 chmod 700 "$CONF"
 
-for s in remarkable remarkable-watch remarkable-check; do
+for s in remarkable remarkable-watch remarkable-check rmsesh; do
   target="$SKILLS/$s"
   if [ -e "$target" ] && [ ! -L "$target" ]; then
     # park outside the skills dir, or Claude Code would load the old copy as a second skill

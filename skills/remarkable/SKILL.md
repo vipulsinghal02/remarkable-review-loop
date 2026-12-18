@@ -67,16 +67,28 @@ rmk watch  on [--hours 48 | --always] | off | status
     nothing is re-typeset and text and links survive. Keep the original for presenting or printing;
     check, attest and send the copy, with the original `.tex` as `--tex`. (pdfpages through
     tectonic segfaulted on a 126-page Beamer deck, so it is not used.)
+  - **Several slides per page** (the user reads 4 slides at a time): `<pdf_python>
+    scripts/nup4.py <deck.pdf> <out.pdf>` puts four slides on each 4:3 landscape page in Z order, the
+    left 7.5% clear, without re-typesetting them. It records the cell positions (`/RmkCells`) for
+    `/rmsesh`. Send it as is, not through `rmk pad`. Tablet page N holds slides 4N-3 to 4N.
   - `rmk check` warns when a page is not shaped like the screen.
 - **S2. `rmk check`.**
   - **What it checks:** the policy terms in `policy.json`, figure names matching the blocked-figure
     pattern, PDF attachments, and whatever `checks_local.py` adds. It reads the PDF text layer
-    (including text inside vector figures) and the `.tex` sources.
+    (including text inside vector figures) and the `.tex` sources. It also blocks two layout
+    faults the page images cannot show or that are easy to miss:
+    - **inline streams** (a content stream written directly in a page's `/Contents` array, not as
+      an indirect object): invalid PDF that poppler still draws but the tablet shows as a blank
+      page. No override. Any script that builds pages with pypdf must add each stream with
+      `writer._add_object` and list only references.
+    - **content under the toolbar:** anything in the left 7.5% of a page (`toolbar_clear` in
+      `config.json`). This applies to every layout, including several slides per page.
   - **Overrides:**
     - findings marked "no override" never pass
     - `--allow-token` is only for a token that is plainly harmless, such as a file name
     - `--allow-figure` is only after looking at the figure
     - `--term-ok "<quote>"` only with the user's explicit approval for that document, quoted
+    - `--allow-left` only when the user asked for content under the toolbar
   - **If it fails,** fix the source and recompile. Never send a redacted copy whose source still has
     the material.
 - **S3. Visual review: look at every page image** that `check` lists. Pages with raster images are

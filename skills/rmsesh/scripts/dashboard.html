@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__ · reading session</title>
+<script>
+window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']] },
+                   svg: { fontCache: 'global' }, startup: { typeset: false } };
+</script>
+<script src="../_assets/tex-svg.js" async id="mjx"></script>
+<style>
+  :root {
+    --bg: #f6f5f1; --card: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e2e0da;
+    --accent: #2e5e8c; --live: #2f8f4e; --warn: #b5651d; --new: #fff6d6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --card: #1f1f1d; --ink: #e9e7e1; --muted: #9c9a93; --line: #34332f;
+            --accent: #8db4dc; --live: #5cc27f; --warn: #e0a15d; --new: #3a3420; }
+    .crop img { filter: brightness(0.92); }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Fira Sans", "Segoe UI", sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line);
+           padding: 14px 28px 12px; }
+  h1 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.01em; }
+  .status { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 6px; color: var(--muted); font-size: 13px;
+            align-items: center; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 6px; background: var(--muted); }
+  .dot.active { background: var(--live); }
+  .dot.working { background: var(--warn); animation: pulse 1.1s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.3; } }
+  .state { color: var(--ink); font-weight: 500; }
+  main { max-width: 1500px; margin: 0 auto; padding: 18px 28px 60px; }
+  .cols { display: grid; grid-template-columns: minmax(300px, 5fr) 7fr; gap: 0 22px; color: var(--muted);
+          font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; padding: 0 18px 6px; }
+  .entry { display: grid; grid-template-columns: minmax(300px, 5fr) 7fr; gap: 22px; background: var(--card);
+           border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 14px;
+           transition: background 2s; }
+  .entry.fresh { background: var(--new); }
+  .meta { color: var(--muted); font-size: 12.5px; margin-bottom: 8px; }
+  .meta b { color: var(--ink); font-weight: 500; }
+  .said { font-size: 15px; margin: 0 0 10px; padding-left: 10px; border-left: 3px solid var(--accent); }
+  .crop img { max-width: 100%; max-height: 340px; border: 1px solid var(--line); border-radius: 6px; cursor: zoom-in;
+              background: #fff; display: block; }
+  .crop .more { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .crop .more img { max-height: 90px; }
+  .resp h2 { margin: 0 0 6px; font-size: 16.5px; font-weight: 600; }
+  .resp p { margin: 0 0 0.7em; }
+  .resp img { max-width: 100%; border-radius: 6px; }
+  .resp code { font-size: 13px; background: var(--bg); padding: 1px 4px; border-radius: 4px; }
+  .resp pre { background: var(--bg); padding: 10px; border-radius: 6px; overflow-x: auto; }
+  .resp table { border-collapse: collapse; margin: 6px 0 10px; }
+  .resp th, .resp td { border-bottom: 1px solid var(--line); padding: 3px 10px 3px 0; text-align: left; }
+  .empty { color: var(--muted); padding: 40px 18px; text-align: center; }
+  #lightbox { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: none; align-items: center;
+              justify-content: center; z-index: 10; cursor: zoom-out; }
+  #lightbox img { max-width: 94vw; max-height: 94vh; background: #fff; }
+  @media (max-width: 900px) { .entry, .cols { grid-template-columns: 1fr; } .cols { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <div class="status" id="status"></div>
+</header>
+<main>
+  <div class="cols"><div>Your annotation</div><div>Response</div></div>
+  <div id="entries"></div>
+</main>
+<div id="lightbox"><img alt=""></div>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const DATA = JSON.parse(document.getElementById('data').textContent);
+let entries = DATA.entries, status = DATA.status, seen = new Set(entries.map(e => e.id)), lastJSON = JSON.stringify(entries);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const hm = t => t ? new Date(t).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : '–';
+const hms = t => t ? new Date(t).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'}) : '–';
+const day = t => t ? new Date(t).toLocaleDateString([], {month: 'short', day: 'numeric'}) : '';
+
+function renderStatus() {
+  const s = status || {}, el = document.getElementById('status');
+  const live = location.protocol.startsWith('http');
+  let cls = s.state === 'active' ? (s.working ? 'working' : 'active') : '';
+  let label = s.state === 'active' ? (s.working ? 'answering' : 'watching') : (s.state === 'ended' ? 'session ended' : 'no session');
+  let idle = '';
+  if (s.state === 'active' && s.last_ink && s.idle_min) {
+    const left = s.idle_min - (Date.now() - new Date(s.last_ink)) / 60000;
+    idle = `<span>ends after ${Math.max(0, Math.ceil(left))} more min without new ink</span>`;
+  }
+  el.innerHTML = `<span><span class="dot ${cls}"></span><span class="state">${label}</span></span>`
+    + (s.docs ? `<span>${s.docs.map(esc).join(', ')}</span>` : '')
+    + `<span>last check ${hms(s.last_check)}</span>` + idle
+    + ((s.open_units || []).length ? `<span>reading: ${s.open_units.map(esc).join(', ')} (answered when you move on or draw ∎)</span>` : '')
+    + (s.message && !['watching'].includes(s.message) ? `<span>${esc(s.message)}</span>` : '')
+    + `<span>${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}</span>`
+    + (live ? '' : '<span>(opened from disk: not live)</span>');
+}
+
+function renderEntries(fresh) {
+  const box = document.getElementById('entries');
+  if (!entries.length) { box.innerHTML = '<div class="empty">Nothing yet. Write on the tablet; new ink is picked up within about a minute.</div>'; return; }
+  box.innerHTML = entries.map(e => `
+    <article class="entry ${fresh.has(e.id) ? 'fresh' : ''}" id="${esc(e.id)}">
+      <div class="ann">
+        <div class="meta"><b>${esc(e.where || ('page ' + (e.page ?? '–')))}</b> · ${esc((e.doc || '').split('/').pop())} · ${day(e.ink_at || e.at)} ${hm(e.ink_at || e.at)}${e.closed_by === 'halmos' ? ' · ∎' : ''}</div>
+        <p class="said">${esc(e.said)}</p>
+        ${e.crop ? `<div class="crop"><img src="${esc(e.crop)}" data-full="${esc(e.page_png || e.crop)}" alt="your ink" loading="lazy">
+          ${(e.more_crops || []).length ? `<div class="more">${e.more_crops.map(c => `<img src="${esc(c)}" data-full="${esc(c)}">`).join('')}</div>` : ''}</div>` : ''}
+      </div>
+      <div class="resp"><h2>${esc(e.title)}</h2>${e.body || ''}</div>
+    </article>`).join('');
+  if (window.MathJax && MathJax.typesetPromise) MathJax.typesetPromise([box]).catch(() => {});
+  if (fresh.size) setTimeout(() => document.querySelectorAll('.entry.fresh').forEach(n => n.classList.remove('fresh')), 6000);
+}
+
+document.addEventListener('click', ev => {
+  const lb = document.getElementById('lightbox');
+  if (ev.target.matches('.crop img')) { lb.querySelector('img').src = ev.target.dataset.full; lb.style.display = 'flex'; }
+  else if (ev.target.closest('#lightbox')) lb.style.display = 'none';
+});
+
+async function poll() {
+  try {
+    const [en, st] = await Promise.all([fetch('entries.json?t=' + Date.now()).then(r => r.json()),
+                                        fetch('status.json?t=' + Date.now()).then(r => r.json())]);
+    status = st;
+    const j = JSON.stringify(en);
+    if (j !== lastJSON) {
+      const fresh = new Set(en.filter(e => !seen.has(e.id)).map(e => e.id));
+      en.forEach(e => seen.add(e.id)); entries = en; lastJSON = j; renderEntries(fresh);
+    }
+    renderStatus();
+  } catch (e) {}
+}
+
+document.getElementById('title').textContent = DATA.title;
+renderStatus(); renderEntries(new Set());
+document.getElementById('mjx').addEventListener('load', () => MathJax.startup.promise.then(() => renderEntries(new Set())));
+if (location.protocol.startsWith('http')) { setInterval(poll, 3000); setInterval(renderStatus, 30000); }
+</script>
+</body>
+</html>
