@@ -51,6 +51,7 @@ DPI = 150
 LIM = {"max_docs": 5, "max_pages": 200, "max_mb": 100, "max_hours": 4, "slow_check_s": 300,
        **rmk.CFG.get("rmsesh", {})}
 HARD_MAX_DOCS = 10
+SETTLE_S = 600   # re-download a document every check for this long after its cloud timestamp changes
 MAX_DOCS = min(int(LIM["max_docs"]), HARD_MAX_DOCS)
 APPROVED = rmk.CONFIG_DIR / "rmsesh_approved.json"   # large documents the user approved, by remote path
 
@@ -611,7 +612,9 @@ def poll_once(s, cache, force=False):
             if not due:
                 raise StopIteration
             mod = iso(rmk.remote_modified(st["remote_path"]))
-            if key not in cache or cache[key]["mod"] != mod:
+            # the tablet uploads in stages: the new ModifiedClient can appear before the new .rm files, so
+            # keep re-downloading for SETTLE_S after a change instead of trusting the first download
+            if key not in cache or cache[key]["mod"] != mod or ago_min(mod, t) * 60 < SETTLE_S:
                 bdir = fetch_bundle(st["remote_path"], d / "work" / slug(key))
                 cache[key] = {"mod": mod, "bdir": bdir, "ps": page_strokes(bdir), "lay": pdf_layout(bdir)}
             cache[key]["stat_at"] = t
