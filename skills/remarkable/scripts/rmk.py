@@ -7,7 +7,7 @@ and answers it. Documents the user puts into a subfolder of the remote root on t
 are picked up too, and each new subfolder becomes a project.
 
 Subcommands
-  check  PDF [--tex T] [--allow-token TOK]... [--allow-figure NAME]... [--term-ok QUOTE]
+  check  PDF [--tex T] [--allow-token TOK]... [--allow-figure NAME]... [--term-ok QUOTE] [--allow-left]
          Upload gate: configured policy plus optional local checks; renders every page for
          the visual review.
   attest PDF --note TEXT        record that every page image from `check` was looked at
@@ -191,6 +191,36 @@ def cmd_check(a):
         run(["pdftoppm", "-r", "110", "-png", "-f", str(pg), "-l", str(pg), str(pdf), str(outdir / "raster")])
     if not a.tex:
         warnings.append("no --tex given: source-level checks skipped")
+
+    # structure: every stream (page content, image, font) must be an indirect object. A stream
+    # written inline, e.g. inside a page's /Contents array, is invalid PDF: poppler still draws
+    # it, so the page images below look fine, but the reMarkable renders the page blank.
+    r = subprocess.run([PDF_PY, "-c", _STRUCT_SCRIPT, str(pdf)], capture_output=True, text=True)
+    if r.returncode != 0:
+        warnings.append(f"structure check could not run (needs pypdf in {PDF_PY}): {r.stderr[-300:].strip()}")
+    elif r.stdout.strip():
+        blocking.append("inline (direct) streams, which the reMarkable renders as blank pages: "
+                        + r.stdout.strip() + " (no override; store every stream as an indirect object)")
+
+    # toolbar: the reMarkable toolbar covers the left edge of the screen, so the left
+    # `toolbar_clear` fraction of every page (default 7.5%, the `rmk pad --left` default) must be
+    # empty. Pixels are read from the 45 dpi page images; anything darker than near-white counts.
+    import numpy as np
+    from PIL import Image
+    clear = float(CFG.get("toolbar_clear", 0.075))
+    covered = []
+    for img in sorted(outdir.glob("p-*.png")):
+        A = np.asarray(Image.open(img).convert("L"))
+        strip = A[:, : max(1, int(A.shape[1] * (clear - 0.005)))]
+        if (strip < 245).any():
+            covered.append(int(img.stem.split("-")[-1]))
+    if covered:
+        msg = (f"content in the left {clear:.1%} of the page, under the tablet's toolbar, on pages "
+               f"{_ranges(covered)}; leave that strip empty (`rmk pad`, or a left margin)")
+        if a.allow_left:
+            warnings.append(msg + " (allowed by --allow-left)")
+        else:
+            blocking.append(msg + " (override with --allow-left only if the user asked for it)")
 
     # page shape: a page not shaped like the screen shows with grey bands the user can write in but
     # that are not part of the PDF, and the toolbar covers its left edge (see `rmk pad`)
@@ -604,6 +634,52 @@ def do_pull(reg, key, verbose=False):
 
 PDF_PY = X(os.environ.get("RMK_PDF_PY", CFG.get("pdf_python", str(RMK_HOME / "rmc_venv" / "bin" / "python"))))
 
+_STRUCT_SCRIPT = r"""
+import sys
+from pypdf import PdfReader
+from pypdf.generic import IndirectObject, DictionaryObject, ArrayObject, StreamObject
+r = PdfReader(sys.argv[1])
+seen, bad = set(), {}
+def walk(o, pg):
+    if isinstance(o, IndirectObject):
+        if o.idnum in seen:
+            return
+        seen.add(o.idnum)
+        o = o.get_object()
+        if isinstance(o, StreamObject):          # indirect stream: fine; look inside its dict
+            for k, v in o.items():
+                walk(v, pg)
+            return
+    if isinstance(o, DictionaryObject):
+        items = [(k, v) for k, v in o.items() if k != "/Parent"]
+    elif isinstance(o, ArrayObject):
+        items = list(enumerate(o))
+    else:
+        return
+    for k, v in items:
+        if isinstance(v, StreamObject):           # a stream that is not behind a reference
+            bad.setdefault(pg, 0)
+            bad[pg] += 1
+        walk(v, pg)
+for i, p in enumerate(r.pages, 1):
+    walk(p, i)
+if bad:
+    print(f"{sum(bad.values())} on {len(bad)} pages (first: page {min(bad)})")
+"""
+
+
+def _ranges(nums):
+    out, nums = [], sorted(nums)
+    i = 0
+    while i < len(nums):
+        j = i
+        while j + 1 < len(nums) and nums[j + 1] == nums[j] + 1:
+            j += 1
+        out.append(str(nums[i]) if i == j else f"{nums[i]}-{nums[j]}")
+        i = j + 1
+    return ", ".join(out)
+
+
 _PAD_SCRIPT = r"""
 import sys
 from pypdf import PdfReader, PdfWriter, Transformation
@@ -798,7 +874,11 @@ HL = CFG.get("headless", {})
 
 def _cron_line():
     env = f"RMK_CONFIG={CONFIG_DIR} " if os.environ.get("RMK_CONFIG") else ""
-    return f"*/30 * * * * {env}{PY} {Path(__file__).resolve()} watch run >> {WATCH_LOG} 2>&1"
+    # cron's PATH is only /usr/bin:/bin; poppler (pdftoppm, pdfinfo) usually lives in Homebrew's bin.
+    dirs = [str(Path(shutil.which(t)).parent) for t in ("pdftoppm", "pdfinfo") if shutil.which(t)]
+    dirs += [str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    path = ":".join(dict.fromkeys(dirs))
+    return f"*/30 * * * * PATH={path} {env}{PY} {Path(__file__).resolve()} watch run >> {WATCH_LOG} 2>&1"
 
 
 def _crontab():
@@ -857,7 +937,10 @@ def watch_status(out):
                                 f"machine was off; check {WATCH_LOG}")
             if hb.get("errors"):
                 problems.append("last run had errors: " + " | ".join(hb["errors"])[:500])
-                if any(w in " ".join(hb["errors"]).lower() for w in ("auth", "token", "401", "unauthor")):
+                if "status 429" in " ".join(hb["errors"]):
+                    problems.append("the reMarkable cloud is rate-limiting requests (HTTP 429); this clears "
+                                    "by itself, so wait for the next run")
+                elif any(w in " ".join(hb["errors"]).lower() for w in ("auth", "token", "401", "unauthor")):
                     problems.append("the reMarkable token looks expired: the user must re-pair (run rmapi "
                                     "and enter a new one-time code)")
             if re.search(r"exit (?!0\b)-?\d+", hb.get("outcome", "")):
@@ -865,6 +948,11 @@ def watch_status(out):
                                 f"{RMK_HOME / 'watch_claude_last.txt'}")
         else:
             out("last run: never")
+    stuck = stuck_docs()
+    if stuck:
+        problems.append(f"marked READY but the unattended review gave up after {MAX_ATTEMPTS} attempts, so "
+                        f"they wait for you: {', '.join(stuck)}. Run /remarkable-check, or "
+                        f"`rmk mark <doc> not_ready|reviewed` to clear one")
     for p in problems:
         out("PROBLEM " + p)
     if not problems:
@@ -908,9 +996,34 @@ def watch_run():
         reg[c["doc"]]["versions"][-1]["pulls"][-1]["attempts"] += 1
     save_registry(reg)
     print(f"launching a headless review for {[c['doc'] for c in cands]}")
-    rc, tail = run_headless_review(cands)
+    try:
+        rc, tail = run_headless_review(cands)
+    except OSError as e:
+        # claude never started (missing home_repo, missing claude binary, ...): this is a setup
+        # problem, not a failed review, so give the attempts back and retry on the next run.
+        reg = load_registry()
+        for c in cands:
+            reg[c["doc"]]["versions"][-1]["pulls"][-1]["attempts"] -= 1
+        save_registry(reg)
+        print(f"could not start the headless review: {e!r}")
+        return _heartbeat("review launch failed (attempts not counted)", [*errors, repr(e)],
+                          {"waiting": [c["doc"] for c in cands]})
+    except Exception as e:  # never let the cron job die without a heartbeat
+        return _heartbeat("review crashed", [*errors, repr(e)], {"reviewed": [c["doc"] for c in cands]})
     _heartbeat(f"review launched for {len(cands)} document(s), exit {rc}", errors,
                {"reviewed": [c["doc"] for c in cands], "claude_tail": tail})
+
+
+def stuck_docs():
+    """Documents marked READY whose headless review attempts are used up: they wait for the user."""
+    out = []
+    for key, d in load_registry().items():
+        pulls = d["versions"][-1]["pulls"] if d.get("versions") else []
+        last = pulls[-1] if pulls else None
+        if not d.get("closed") and last and last.get("ready_ink") and last.get("state") is None \
+                and last.get("attempts", 0) >= MAX_ATTEMPTS:
+            out.append(key)
+    return out
 
 
 def run_headless_review(cands):
@@ -968,7 +1081,8 @@ def main():
     sp = ap.add_subparsers(dest="cmd", required=True)
     c = sp.add_parser("check"); c.add_argument("pdf"); c.add_argument("--tex")
     c.add_argument("--allow-token", action="append"); c.add_argument("--allow-figure", action="append")
-    c.add_argument("--term-ok"); c.set_defaults(f=cmd_check)
+    c.add_argument("--term-ok"); c.add_argument("--allow-left", action="store_true")
+    c.set_defaults(f=cmd_check)
     c = sp.add_parser("attest"); c.add_argument("pdf"); c.add_argument("--note", required=True); c.set_defaults(f=cmd_attest)
     c = sp.add_parser("send"); c.add_argument("pdf"); c.add_argument("--project", required=True)
     c.add_argument("--tex"); c.add_argument("--name"); c.set_defaults(f=cmd_send)
