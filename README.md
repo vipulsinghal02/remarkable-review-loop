@@ -120,7 +120,8 @@ one also works.
 
   Set these under `"rmsesh"` in `~/.config/rmk/config.json`.
 - **Cost.** Checking uses no model tokens: one `rmapi stat` per document per minute, and a download
-  only in the 10 minutes after the document changed (the tablet uploads in stages). Claude works only when a unit is finished. If the cloud
+  only in the 10 minutes after the document changed or new ink arrived (the tablet uploads in stages,
+  and later ink can arrive without a new timestamp). Claude works only when a unit is finished. If the cloud
   rate-limits (HTTP 429), the checks back off, to at most one every 10 minutes.
 
 ## How it works

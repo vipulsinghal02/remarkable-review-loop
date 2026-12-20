@@ -131,9 +131,10 @@ R="<python> <this skill>/scripts/rmsesh.py"     # python: "python" in ~/.config/
   - It catches rough fills 7–12 pt across.
   - It ignores outline squares, letters, words, and scribbled-out words.
 - **"Tablet last synced"** on the dashboard is the cloud copy's timestamp. If the user says ink is
-  missing and that time is old, the tablet isn't syncing (Wi-Fi, sign-in), not the checker. After a
-  change, `wait` downloads the document on every check for 10 min, because the tablet uploads the
-  timestamp before the ink files.
+  missing and that time is old, the tablet isn't syncing (Wi-Fi, sign-in), not the checker. `wait`
+  downloads the document on every check for 10 min after the timestamp changes, and for 10 min after
+  any download that brought new ink: the tablet uploads in stages, and later ink files can arrive
+  without a new timestamp.
 - **Rate limits:** one `stat` per document per minute. If the cloud rate-limits (429), `wait` waits
   longer between checks, up to 10 minutes.
 - **Don't screenshot the dashboard with Chrome** from Claude Code on macOS: Chrome's updater makes
