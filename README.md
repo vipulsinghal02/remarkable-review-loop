@@ -11,8 +11,6 @@ annotate a whole document, and Claude sends back a revised version with review n
 
 ### Live reading session (the main mode)
 
-![Live reading session: you write notes while reading, the tablet is checked every minute, and each finished slide is answered on a local dashboard](docs/figures/live-session.png)
-
 Say `/rmsesh -n <name> <document>` and read. Write questions and remarks on the tablet as they come
 up. When you finish a slide, its notes are answered on a dashboard in your browser, usually within
 a few minutes, with LaTeX and figures where they help. The document itself is not changed during a
@@ -23,8 +21,6 @@ new version with them when the session ends. See
 ### Review loop
 
 ![You annotate a whole document and write READY FOR REVIEW; it syncs to the cloud, is picked up within 30 minutes even overnight, and Claude sends back the next version with review notes](docs/figures/review-hero.png)
-
-![Review loop: Claude writes, you annotate on the tablet and write READY FOR REVIEW, Claude triages your ink and sends back the next version with review notes](docs/figures/review-loop.png)
 
 1. Claude writes a document (a LaTeX deck, memo or report) and sends the PDF to your reMarkable.
 2. You read it on the tablet and annotate by hand: questions, corrections, scratch work.
@@ -199,9 +195,6 @@ one also works.
    ```json
    {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "rmk watch status --quiet"}]}]}}
    ```
-
-The diagrams are drawn in TikZ: `docs/figures/*.tex` (build with `tectonic`, then
-`pdftoppm -r 200 -png -singlefile`).
 
 ## Known limits
 
