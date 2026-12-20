@@ -58,7 +58,9 @@ R="<python> <this skill>/scripts/rmsesh.py"     # python: "python" in ~/.config/
   it.
 - **A unit is answered only when it is finished:**
   - a roughly filled small square (∎, about 2–4 mm) near its bottom right (for a section: on the
-    right of the page)
+    right of the page). A ∎ closes **everything written on that tablet page** since the last answer,
+    as one entry, so a note that runs over several slides is answered once (`where` then names them
+    all, e.g. "page 5, top left + top right (PDF pages 9, 10)")
   - fresh ink on a different unit (if several units got fresh ink in one check, all but the last in
     reading order are finished)
   - `--quiet` minutes with no fresh ink on it

@@ -98,6 +98,11 @@ rmk watch  on [--hours 48 | --always] | off | status
   and an attest for the **same sha256**, so any recompile needs a new check.
 - **S5. `rmk send --project <p>`.** The document goes to `<remote root>/<p>/<name>`. A `_v<N>` suffix
   on the name sets the version. Tell the user what was sent and where.
+  Also tell the user: **open it on the tablet first**, and in the reMarkable desktop or phone app only
+  after the tablet has synced it. If two devices open a new document before syncing, each builds its
+  own page list and the cloud keeps both, so every page shows up twice on the tablet (seen
+  2026-12-18: 42 pages for a 21-page PDF, each pair stamped by a different device). Ink is still read
+  correctly, since pages are matched to the PDF by their `redir`, but the reader sees each page twice.
 - **S6. Paper Radio (optional).** Only if the `listen` skill is installed (`~/.claude/skills/listen`).
   It narrates a document and sends it to the user's Paper Radio app, so they can listen to it
   away from the desk before annotating it. Follow `paper_radio` in `config.json`:

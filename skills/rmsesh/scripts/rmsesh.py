@@ -277,6 +277,15 @@ def unit_of(stroke, p, lay):
     return f"p{dev}", f"page {dev}", (dev, 0), [-W / 2, 0, W / 2, H], "corner"
 
 
+def merged_label(labels):
+    """'page 5, top left (PDF page 9)' + 'page 5, top right (PDF page 10)'
+    -> 'page 5, top left + top right (PDF pages 9, 10)'."""
+    ms = [re.match(r"(page \d+), (.+) \(PDF page (\d+)\)$", x) for x in labels]
+    if all(ms) and len({m[1] for m in ms}) == 1:
+        return f"{ms[0][1]}, {' + '.join(m[2] for m in ms)} (PDF pages {', '.join(m[3] for m in ms)})"
+    return " + ".join(labels)
+
+
 def clusters(strokes, gap):
     boxes = [bbox([s]) for s in strokes]
     parent = list(range(len(strokes)))
@@ -570,12 +579,20 @@ def cmd_start(a):
     if len(set(specs)) > MAX_DOCS:
         sys.exit(f"{len(set(specs))} documents is over the limit of {MAX_DOCS} per dashboard "
                  f"(max_docs, never more than {HARD_MAX_DOCS}); pick the ones you will read now")
-    docs = {}
+    docs, newer = {}, set()
+    reg = rmk.load_registry()
     for sp in specs:
         key, remote = (sp, meta["docs"][sp]["remote_path"]) if sp in meta["docs"] else checked_doc(sp)
+        latest = reg.get(key, {}).get("versions", [{}])[-1].get("remote_path")
+        if latest and latest != remote:
+            # a newer version was sent since this dashboard last watched the document: follow it, and
+            # answer the ink already on it (it was written while reading the new version)
+            print(f"{key}: a newer version was sent; switching from {remote} to {latest}")
+            remote = latest
+            newer.add(key)
         docs[key] = remote
     for key, remote in docs.items():
-        add_doc(meta, key, remote, a.include_existing)
+        add_doc(meta, key, remote, a.include_existing or key in newer)
     meta["scope"] = list(docs)
     prev = load(ACTIVE, {})
     if prev.get("state") == "active" and prev.get("dashboard") == name and pid_alive(prev.get("wait_pid")):
@@ -685,17 +702,42 @@ def poll_once(s, cache, force=False):
     latest = max(fresh, key=lambda k: units[k]["order"]) if fresh else None
     if latest:
         s["active_doc"] = latest[0]
-    events, still_open = [], []
-    for k, U in sorted(units.items(), key=lambda kv: kv[1]["order"]):
-        key, uid = k
-        st, c = meta["docs"][key], cache[key]
-        why, hal = None, None
+    hal_of = {}
+    for k, U in units.items():
+        c = cache[k[0]]
         for pid in {pid for pid, _, _ in U["items"]}:
             p = c["ps"][pid]
             W, H = (c["lay"]["pages"][min(p["redir"], len(c["lay"]["pages"]) - 1)]
                     if p["redir"] is not None and c["lay"]["pages"] else (None, None))
-            hal = hal or find_halmos([s_ for q, _, s_ in U["items"] if q == pid], U["rect"], U["zone"],
-                                     [-W / 2, 0, W / 2, H] if W else None)
+            h = find_halmos([s_ for q, _, s_ in U["items"] if q == pid], U["rect"], U["zone"],
+                            [-W / 2, 0, W / 2, H] if W else None)
+            if h:
+                hal_of[k] = h
+                break
+    # a ∎ closes everything written on its tablet page since the last answer, as one entry, so a note
+    # that runs over several slides is answered once
+    for hk in sorted(hal_of, key=lambda k: units[k]["order"]):
+        if hk not in units:
+            continue
+        pages = {pid for pid, _, _ in units[hk]["items"]}
+        group = sorted([k for k, U in units.items()
+                        if k[0] == hk[0] and (k == hk or pages & {pid for pid, _, _ in U["items"]})],
+                       key=lambda k: units[k]["order"])
+        if len(group) < 2:
+            continue
+        Us = [units.pop(k) for k in group]
+        rects = [U["rect"] for U in Us]
+        merged = dict(Us[0], label=merged_label([U["label"] for U in Us]),
+                      rect=None if None in rects else [min(r[0] for r in rects), min(r[1] for r in rects),
+                                                       max(r[2] for r in rects), max(r[3] for r in rects)],
+                      items=[it for U in Us for it in U["items"]], uids=[k[1] for k in group])
+        units[group[0]] = merged
+        hal_of[group[0]] = hal_of[hk]
+    events, still_open = [], []
+    for k, U in sorted(units.items(), key=lambda kv: kv[1]["order"]):
+        key, uid = k
+        st, c = meta["docs"][key], cache[key]
+        why, hal = None, hal_of.get(k)
         if hal:
             why = "halmos"
         elif fresh and k not in fresh:
@@ -730,7 +772,8 @@ def poll_once(s, cache, force=False):
         events.append(ev)
         for pid, sig, _ in U["items"]:
             st["pages"].setdefault(pid, []).append(sig)
-        st["last_fresh"].pop(uid, None)
+        for u_ in U.get("uids", [uid]):
+            st["last_fresh"].pop(u_, None)
     save(d / "meta.json", meta)
     return events, notes, still_open, bool(fresh)
 

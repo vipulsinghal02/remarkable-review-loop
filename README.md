@@ -83,7 +83,8 @@ one also works.
 - **When a unit is answered.** Only when it looks finished, so half-written notes are never answered:
   - the next check shows new ink on a different unit, or
   - you draw a small, roughly filled square (∎, 2–4 mm) near its bottom right (for a section: on the
-    right of the page), or
+    right of the page). A ∎ closes everything you wrote on that tablet page as one entry, so a note
+    that runs over several slides is answered once, or
   - it has had no new ink for 5 minutes (`--quiet`).
 - **The dashboard.**
   - One row per unit: a crop of the slide with the new ink in its own colours (older ink pale grey),
@@ -205,6 +206,10 @@ one also works.
   larger canvas around it. (rmc's units are PDF points, with the page at x in [-W/2, W/2] and
   y in [0, H]; checked on documents in portrait orientation only.) Sending screen-shaped pages
   (`rmk pad`) avoids the problem.
+- **Open a new document on the tablet first.** If the tablet and the desktop or phone app both open a
+  newly sent document before they have synced, each builds its own page list and the cloud keeps
+  both, so every page appears twice on the tablet. Ink is still read correctly; the duplicates are
+  just in the way. Delete the empty copies in the tablet's page overview.
 - **Pen types:** only the fineliner has been tested so far; highlighter and pencil rendering is
   unverified.
 - **Security:** everything you send goes through the reMarkable cloud. The gate and the visual review
