@@ -148,7 +148,9 @@ one also works.
   - The annotated PDF (from `rmapi geta`) is compared pixel by pixel with the PDF that was sent, so
     only your ink remains.
   - Pages you inserted are detected: they do not contain the original page's printed content.
-  - Notebooks and other documents without an original are treated as all ink.
+  - Notebooks and other documents without an original are treated as all ink. Notebooks skip
+    `rmapi geta`, which fails on newer notebook bundles: their pages are drawn from the raw `.rm`
+    files with rmc, and the READY check compares strokes instead of pixels.
 - **Change detection.** `rmapi stat` reports each document's modification time. A document is pulled
   when it changed. It becomes a review candidate when the top 30% of page 1 changed since the last
   pull, which is where READY FOR REVIEW goes. For a second round, erase it and write it again.

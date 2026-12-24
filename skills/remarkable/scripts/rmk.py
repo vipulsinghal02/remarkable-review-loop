@@ -515,6 +515,109 @@ def _rmc_pages(pdir, n_ann):
     return out
 
 
+RM_PT = 72 / 226  # rmc's units are points: device pixels (226 dpi on the reMarkable 2) x 72/226
+
+
+def _stroke_hash(s):
+    rgb, wid, op, pts = s
+    key = f"{rgb}{wid:.2f}{op:.2f}" + ";".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+    return hashlib.sha1(key.encode()).hexdigest()[:12]
+
+
+def _pull_notebook(reg, key, v, pdir, verbose=False):
+    """Pull a notebook (a document started on the tablet, with no PDF behind it).
+
+    geta cannot draw notebooks whose bundle has no .pagedata file (newer firmware: a formatVersion 2
+    .content that keeps each page's template inside cPages); it fails with "archive does not contain
+    a unique pagedata file". So download the raw bundle with `get` and draw every page from its .rm
+    file with rmc. Each page is drawn over its whole ink extent, the nominal page plus any ink beyond
+    it: notebook pages grow downward as the user writes, and ink can sit left or right of the nominal
+    page, so nothing is clipped and there is no "outside the page". Template lines are not drawn.
+
+    READY check by strokes, not pixels (the drawn width changes when ink extends sideways): the
+    strokes that reach into the top 30% of page 1's nominal height are hashed, and ready_ink is true
+    when one of them is new since the last pull, or on the first pull when there are any."""
+    import numpy as np
+    from PIL import Image
+    if not Path(RMC).exists():
+        shutil.rmtree(pdir, ignore_errors=True)
+        raise PullError(f"{key} is a notebook: pulling it needs rmc, not found at {RMC}; see the README, 'Setup'")
+    shutil.rmtree(pdir / "dl", ignore_errors=True)  # drop anything a failed geta left behind
+    (pdir / "dl").mkdir(parents=True)
+    r = rmapi("get", v["remote_path"], cwd=pdir / "dl", check=False)
+    zips = list((pdir / "dl").glob("*.zip")) + list((pdir / "dl").glob("*.rmdoc"))
+    if r.returncode != 0 or not zips:
+        shutil.rmtree(pdir, ignore_errors=True)
+        raise PullError(f"get failed for {key}:\n{(r.stdout + r.stderr).strip()}")
+    bdir = pdir / "bundle"
+    with zipfile.ZipFile(zips[0]) as z:
+        z.extractall(bdir)
+    content = next(bdir.glob("*.content"), None)
+    c = json.loads(content.read_text()) if content else {}
+    if c.get("fileType") != "notebook":
+        shutil.rmtree(pdir, ignore_errors=True)
+        raise PullError(f"{key}: not a notebook (fileType {c.get('fileType')!r})")
+    order = _device_pages(bdir)
+    if not order:
+        shutil.rmtree(pdir, ignore_errors=True)
+        raise PullError(f"{key}: the notebook's .content lists no pages")
+    page_w = c.get("customZoomPageWidth") or 1404
+    page_h = (c.get("customZoomPageHeight") or 1872) * RM_PT
+    nominal = (-page_w * RM_PT / 2, 0.0, page_w * RM_PT, page_h)
+
+    dpi, pdf_dpi = 100, 200
+    pages, hires, top = [], [], []
+    for i, (pid, _) in enumerate(order):
+        rm = next(bdir.glob(f"*/{pid}.rm"), None)  # a page never written on has no .rm file
+        got = _rm_strokes(rm) if rm else None
+        if rm and got is None:
+            shutil.rmtree(pdir, ignore_errors=True)
+            raise PullError(f"{key}: rmc could not read device page {i+1} ({rm.name})")
+        (x0, y0, w, h), strokes = got or (nominal, [])
+
+        def draw(px_per_pt):
+            img = Image.new("RGB", (max(1, int(w * px_per_pt) + 1), max(1, int(h * px_per_pt) + 1)), "white")
+            return _draw_strokes(img, strokes, x0, y0, px_per_pt)
+
+        img = draw(dpi / 72)
+        png = pdir / f"ann-{i+1}.png"
+        img.save(png)
+        hires.append(draw(pdf_dpi / 72))
+        mask = np.asarray(img.convert("L")) < 200
+        pages.append({"ann_page": i + 1, "orig_page": None, "inserted": False, "notebook": True,
+                      "ink_px": int(mask.sum()), "boxes": _boxes(mask),
+                      "annotated_png": str(png), "ink_png": str(png), "rm_png": str(png)})
+        if i == 0:
+            band = 0.3 * page_h
+            top = sorted({_stroke_hash(s) for s in strokes if min(y for _, y in s[3]) < band})
+            img.crop((0, 0, img.width, max(1, min(img.height, int((band - y0) * dpi / 72))))) \
+               .save(pdir / "ready_check.png")
+    ann_pdf = pdir / "annotated.pdf"
+    hires[0].save(ann_pdf, save_all=True, append_images=hires[1:], resolution=pdf_dpi)
+
+    prev = _load(Path(v["pulls"][-1]["dir"]) / "pull.json", {}) if v["pulls"] else {}
+    ready_ink = bool(set(top) - set(prev.get("top_strokes") or []))
+
+    inked = [p for p in pages if p["ink_px"] > 40]
+    summary = {"at": now(), "dir": str(pdir), "annotated_pdf": str(ann_pdf), "notebook": True,
+               "ready_check_png": str(pdir / "ready_check.png"), "ready_ink": ready_ink,
+               "top_strokes": top, "n_orig_pages": 0, "n_ann_pages": len(pages), "pages": pages,
+               "pages_with_ink": [p["ann_page"] for p in inked]}
+    _save(pdir / "pull.json", summary)
+    reg[key]["file_type"] = "notebook"
+    v["pulls"].append({"at": summary["at"], "dir": str(pdir), "ready_ink": ready_ink,
+                       "state": None, "attempts": 0})
+    save_registry(reg)
+    if verbose:
+        print(f"pulled notebook into {pdir} (drawn from the .rm files with rmc)")
+        print(f"READY check image: {pdir/'ready_check.png'}")
+        print(f"pages on device: {len(pages)}; annotated PDF ({pdf_dpi} dpi): {ann_pdf}")
+        print(f"new ink in the top of page 1 (possible READY FOR REVIEW): {'yes' if ready_ink else 'no'}")
+        for p in inked:
+            print(f"  device p{p['ann_page']:>2}: notebook page, {len(p['boxes'])} ink regions -> {p['ink_png']}")
+    return summary
+
+
 def cmd_pull(a):
     reg = load_registry()
     if a.doc not in reg:
@@ -531,10 +634,17 @@ def do_pull(reg, key, verbose=False):
     vdir = Path(v["local_pdf"]).parent if v.get("local_pdf") else Path(v["local_dir"])
     pdir = vdir / f"pull_{dt.datetime.now():%Y%m%d_%H%M%S}"
     (pdir / "dl").mkdir(parents=True)
+    if reg[key].get("file_type") == "notebook":
+        return _pull_notebook(reg, key, v, pdir, verbose)
     r = rmapi("geta", v["remote_path"], cwd=pdir / "dl", check=False)
     if r.returncode != 0:
         msg = r.stdout + r.stderr
-        shutil.rmtree(pdir)
+        if "pagedata" in msg:  # geta cannot read newer notebook bundles; maybe this is one
+            try:
+                return _pull_notebook(reg, key, v, pdir, verbose)
+            except PullError as e:
+                msg += f"\n(fallback for notebooks: {e})"
+        shutil.rmtree(pdir, ignore_errors=True)
         if "no pages" in msg or "PageCount is 0" in msg:
             raise PullError(f"{key}: not opened on the tablet yet (the cloud copy has no page list until "
                             f"the device opens and syncs it)")

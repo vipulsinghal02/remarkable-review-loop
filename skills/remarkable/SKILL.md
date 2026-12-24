@@ -128,8 +128,9 @@ rmk watch  on [--hours 48 | --always] | off | status
   top of page 1.
 - **R3. Read the annotations.**
   - For each page `pull` lists with ink, read `ink_pNN.png`: the user's ink in colour over a faded
-    copy of the page. For pages the user inserted, and for notebooks, this is the page itself
-    (`rm_pNN.png`, drawn unclipped from the `.rm` file when `rmc` is installed).
+    copy of the page. For pages the user inserted, this is the page itself (`rm_pNN.png`, drawn
+    unclipped from the `.rm` file when `rmc` is installed). For notebooks it is `ann-N.png`, the
+    page drawn from its `.rm` file over its whole ink extent (see "Notebooks" below).
   - Read `ann-NN.png` (the full annotated page) when the context is unclear, or re-render the page
     from `annotated.pdf` at 200 dpi.
   - Never guess at illegible words: write `[illegible]` and ask.
@@ -206,3 +207,16 @@ and record the project as set up with no folder.
     `pull` redraws inserted pages and notebook pages from the bundle's `.rm` files (page order from
     the `.content` file's `cPages`) as `rm_pNN.png`, which then becomes the page's `ink_png`. Without
     `rmc`, mark clipped words `[clipped]` and give the guessed reading.
+- **Notebooks** (documents started on the tablet, `file_type` `notebook` in the registry):
+  - `geta` fails on newer notebook bundles ("archive does not contain a unique pagedata file"):
+    their `.content` is formatVersion 2, with each page's template inside `cPages`, and there is no
+    `.pagedata` file. Seen 2026-12-24.
+  - So `pull` skips `geta` for notebooks (and falls back to this route when `geta` fails that way):
+    it downloads the raw bundle with `get` and draws every page with `rmc` as `ann-N.png` (100 dpi)
+    and `annotated.pdf` (200 dpi). Template lines are not drawn. This needs `rmc`.
+  - Each page is drawn over its whole ink extent, not clipped to a page. Notebook pages grow
+    downward as the user writes, and ink can sit left of the nominal page (on one notebook, from
+    x = -319 pt, against a page edge at -224 pt), so there is no "outside the page".
+  - The READY check compares strokes, not pixels: `pull.json` keeps `top_strokes`, hashes of the
+    strokes reaching into the top 30% of page 1's nominal height (1872 device pixels x 72/226 pt).
+    `ready_ink` is true when one is new since the last pull, or on the first pull when any exist.
