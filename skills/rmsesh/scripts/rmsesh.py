@@ -48,7 +48,7 @@ PORT = int(rmk.CFG.get("read_session_port", 8765))
 DPI = 150
 
 # Safeties. Settable under "rmsesh" in ~/.config/rmk/config.json; HARD_MAX_DOCS is not.
-LIM = {"max_docs": 5, "max_pages": 200, "max_mb": 100, "max_hours": 4, "slow_check_s": 300,
+LIM = {"max_docs": 5, "max_pages": 200, "max_mb": 100, "max_hours": 4, "slow_check_s": 300, "idle_min": 60, "refetch_s": 300,
        **rmk.CFG.get("rmsesh", {})}
 HARD_MAX_DOCS = 10
 SETTLE_S = 600   # re-download a document every check for this long after its cloud timestamp changes,
@@ -563,6 +563,20 @@ def pid_alive(pid):
         return False
 
 
+def kill_checker(pid):
+    """End a running `wait` checker, checking first that the pid really is one (pids get reused)."""
+    if not pid or int(pid) == os.getpid() or not pid_alive(pid):
+        return False
+    cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+    if "rmsesh" not in cmd or " wait" not in cmd:
+        return False
+    try:
+        os.kill(int(pid), 15)
+        return True
+    except OSError:
+        return False
+
+
 def cmd_start(a):
     last = load(DASH / "_last.json", {}).get("name")
     if a.name:
@@ -600,6 +614,7 @@ def cmd_start(a):
         print(f"already running (checker pid {prev['wait_pid']}); dashboard: {url(name)}")
         save(d / "meta.json", meta)
         return
+    kill_checker(prev.get("wait_pid"))   # a checker left over from a stopped or ended session
     t = now()
     if prev.get("state") == "active" and prev.get("dashboard") and prev["dashboard"] != name:
         _end(prev["dashboard"], f"replaced by a session on {name}")
@@ -666,10 +681,14 @@ def poll_once(s, cache, force=False):
             # the tablet uploads in stages: the new ModifiedClient can appear before the new .rm files, so
             # keep re-downloading for SETTLE_S after a change instead of trusting the first download.
             # Ink can also arrive later with ModifiedClient unchanged, so new ink restarts the window.
+            # And the ink files can arrive with no timestamp change at all, long after it: so also
+            # re-download whenever the last download is older than refetch_s.
             if (key not in cache or cache[key]["mod"] != mod or ago_min(mod, t) * 60 < SETTLE_S
-                    or ago_min(st.get("ink_at"), t) * 60 < SETTLE_S):
+                    or ago_min(st.get("ink_at"), t) * 60 < SETTLE_S
+                    or (t - cache[key]["fetched_at"]).total_seconds() >= LIM["refetch_s"] - 5):
                 bdir = fetch_bundle(st["remote_path"], d / "work" / slug(key))
-                cache[key] = {"mod": mod, "bdir": bdir, "ps": page_strokes(bdir), "lay": pdf_layout(bdir)}
+                cache[key] = {"mod": mod, "bdir": bdir, "ps": page_strokes(bdir), "lay": pdf_layout(bdir),
+                              "fetched_at": t}
             cache[key]["stat_at"] = t
         except StopIteration:
             pass
@@ -795,6 +814,9 @@ def cmd_wait(a):
         if s.get("state") != "active":
             print("STOPPED: no active session")
             sys.exit(3)
+        if s.get("wait_pid") and s["wait_pid"] != os.getpid():
+            print(f"STOPPED: another checker (pid {s['wait_pid']}) took over this session")
+            sys.exit(3)
         name = s["dashboard"]
         t = now()
         too_long = ago_min(s.get("started") or iso(t), t) >= 60 * s.get("max_hours", LIM["max_hours"])
@@ -884,7 +906,8 @@ def cmd_stop(a):
     s = load(ACTIVE, {})
     if s.get("state") == "active":
         _end(s["dashboard"], "stopped by the user")
-        print(f"stopped; dashboard kept at {url(s['dashboard'])}")
+        killed = kill_checker(s.get("wait_pid"))
+        print(f"stopped{' (checker ended)' if killed else ''}; dashboard kept at {url(s['dashboard'])}")
     else:
         print("no active session")
 
@@ -919,7 +942,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = p.add_subparsers(required=True)
     c = sp.add_parser("start"); c.add_argument("docs", nargs="*"); c.add_argument("--name")
-    c.add_argument("--new", action="store_true"); c.add_argument("--idle", type=float, default=60)
+    c.add_argument("--new", action="store_true"); c.add_argument("--idle", type=float, default=float(LIM["idle_min"]))
     c.add_argument("--quiet", type=float, default=5); c.add_argument("--include-existing", action="store_true")
     c.add_argument("--max-hours", type=float, default=float(LIM["max_hours"]))
     c.set_defaults(f=cmd_start)

@@ -1,6 +1,6 @@
 ---
 name: rmsesh
-description: Live reMarkable reading session. While the user reads documents on the tablet, it is checked every minute for new pen strokes on the documents in scope. Each finished slide or section (the user moved on to another, or drew a small filled square at its bottom right) is answered on a local live dashboard (http://127.0.0.1:8765, this laptop only, newest first, with LaTeX and images). No READY FOR REVIEW is needed. The session ends after 60 idle minutes. Dashboards are kept as HTML files and can be resumed, listed, and given documents to add or remove. Use for "/rmsesh", "/rmsesh <name>", "/rmsesh -l", "/rmsesh -a <file> ...", "/rmsesh -rm <file> ...", "/rmsesh -n [name] <file> ...", "/rmsesh -s", and for "start a reading session", "resume my reading session", "answer my notes as I read".
+description: Live reMarkable reading session. While the user reads documents on the tablet, it is checked every minute for new pen strokes on the documents in scope. Each finished slide or section (the user moved on to another, or drew a small filled square at its bottom right) is answered on a local live dashboard (http://127.0.0.1:8765, this laptop only, newest first, with LaTeX and images). No READY FOR REVIEW is needed. The session ends after 60 idle minutes (configurable). Dashboards are kept as HTML files and can be resumed, listed, and given documents to add or remove. Use for "/rmsesh", "/rmsesh <name>", "/rmsesh -l", "/rmsesh -a <file> ...", "/rmsesh -rm <file> ...", "/rmsesh -n [name] <file> ...", "/rmsesh -s", and for "start a reading session", "resume my reading session", "answer my notes as I read".
 ---
 
 # /rmsesh: live reading sessions on the reMarkable
@@ -21,7 +21,7 @@ R="<python> <this skill>/scripts/rmsesh.py"     # python: "python" in ~/.config/
 | `/rmsesh -rm <doc> ... [-d <name>]` | remove documents from the scope | `$R scope rm <doc> ... [--name <name>]` |
 | `/rmsesh -s` | stop the session | `$R stop`, then the ending (below) |
 | `--max-hours H` | end the session after H hours even with steady ink (default 4; `/rmsesh` resumes) | pass to `start` |
-| `--idle M`, `--quiet M` | idle minutes before the session ends (default 60); minutes before a quiet unit is answered (default 5) | pass to `start` |
+| `--idle M`, `--quiet M` | idle minutes before the session ends (default 60, or `idle_min` under `"rmsesh"` in config.json); minutes before a quiet unit is answered (default 5) | pass to `start` |
 
 - `<doc>` is a file name as the user calls it, such as `my_deck_v3`. A registry
   key, a remote path, or any unique part of one also works (`rmk status` lists them).
@@ -134,7 +134,8 @@ R="<python> <this skill>/scripts/rmsesh.py"     # python: "python" in ~/.config/
   missing and that time is old, the tablet isn't syncing (Wi-Fi, sign-in), not the checker. `wait`
   downloads the document on every check for 10 min after the timestamp changes, and for 10 min after
   any download that brought new ink: the tablet uploads in stages, and later ink files can arrive
-  without a new timestamp.
+  without a new timestamp. Every document is also re-downloaded at least every `refetch_s` (300 s), since ink files
+  can arrive long after the timestamp with no change to it.
 - **Rate limits:** one `stat` per document per minute. If the cloud rate-limits (429), `wait` waits
   longer between checks, up to 10 minutes.
 - **Don't screenshot the dashboard with Chrome** from Claude Code on macOS: Chrome's updater makes
